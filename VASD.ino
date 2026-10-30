@@ -80,14 +80,15 @@ EthernetClient client;
 EthernetServer server = EthernetServer(SERVER_PORT);
 String  AliveN = "START,ALIVE,";
 
-DMD_RGB <PANELTYPE, PANELCOLORMODE> PANEL(
-  addressMuxList,
-  PIN_nOE,
-  PIN_SCLK,
-  RGBPinsList,
-  DISPLAYS_ACROSS,
-  DISPLAYS_DOWN,
-  ENABLE_DUAL_BUFFER);
+// DMD_RGB<type, mode> is a template, so the panel type is fixed at compile
+// time per object. The type is chosen at runtime from EEPROM instead, so only
+// the selected DMD_RGB<> is constructed in setup() (createPanel()) and used
+// through its common base class. DMD_RGB_BASE (not DMD) is used on purpose:
+// init()'s default argument comes from the pointer's static type, and
+// DMD_RGB_BASE declares the same 200 default every panel class uses
+// (DMD::init defaults to 1000).
+DMD_RGB_BASE* PANEL = nullptr;
+int activePanelIndex = DEFAULT_PANEL_INDEX;
 
 DMD_Standard_Font font1(FONT8);
 DMD_Standard_Font font2(FONT10);
@@ -146,12 +147,16 @@ void getSpeedNumberRect(int vehicleSpeed, int &x, int &y, int &w, int &h);
 void drawSpeedNumber(int vehicleSpeed, int color);
 void blankSpeedNumber(int vehicleSpeed);
 void updateOverspeedBlink();
+bool loadPanelIndex(int &idx);
+void savePanelIndex(int idx);
+const char* panelDriverName(int idx);
+DMD_RGB_BASE* createPanel(int idx);
 
 void clearDisplay(int x1, int y1, int x2, int y2) {
   int i = x1;
   while (y1 < y2) {
     while (i < x2) {
-      PANEL.drawPixel(i, y1, BLACK);
+      PANEL->drawPixel(i, y1, BLACK);
       i++;
     }
     y1++;
@@ -188,51 +193,51 @@ void drawTimeCounter()
             seconds);
 
     // Small font for bottom timer
-    PANEL.selectFont(&font7);   // FONT10
+    PANEL->selectFont(&font7);   // FONT10
 
-    PANEL.setTextColor(WHITE, BLACK);
+    PANEL->setTextColor(WHITE, BLACK);
 
     // 128x96 display
     // FONT10 approx. 10 px height
     // Bottom-right position
-    PANEL.drawStringX(61, 80, timeStr, WHITE, 0);
+    PANEL->drawStringX(61, 80, timeStr, WHITE, 0);
 }
 void writeToDisplay(int x, int y, String text, int fontColour, int fontSize) {
   switch (fontSize) {
-    case 1: PANEL.selectFont(&font1); break;
-    case 2: PANEL.selectFont(&font2); break;
-    case 3: PANEL.selectFont(&font3); break;
-    case 4: PANEL.selectFont(&font4); break;
-    case 5: PANEL.selectFont(&font5); break;
-    case 6: PANEL.selectFont(&font6); break;
-    case 7: PANEL.selectFont(&font7); break;
-    case 8: PANEL.selectFont(&font8); break;
-    case 9: PANEL.selectFont(&font9); break;
-    case 10: PANEL.selectFont(&font10); break;
-    case 11: PANEL.selectFont(&font11); break;
-    case 12: PANEL.selectFont(&font12); break;
-    case 13: PANEL.selectFont(&font13); break;
-    case 14: PANEL.selectFont(&font14); break;
-    case 15: PANEL.selectFont(&font15); break;
-    case 16: PANEL.selectFont(&font16); break;
-    case 17: PANEL.selectFont(&font17); break;
-    case 18: PANEL.selectFont(&font18); break;
-    case 19: PANEL.selectFont(&font19); break;
-    case 20: PANEL.selectFont(&font20); break;
-    case 21: PANEL.selectFont(&font21); break;
-    case 22: PANEL.selectFont(&font22); break;
-    case 23: PANEL.selectFont(&font23); break;
-    case 24: PANEL.selectFont(&font24); break;
-    case 25: PANEL.selectFont(&font25); break;
-    case 26: PANEL.selectFont(&font26); break;
-    case 27: PANEL.selectFont(&font27); break;
-    case 28: PANEL.selectFont(&font28); break;
-    case 29: PANEL.selectFont(&font29); break;
-    case 30: PANEL.selectFont(&font30); break;
-    case 31: PANEL.selectFont(&font31); break;
-    case 32: PANEL.selectFont(&font32); break;
-    case 33: PANEL.selectFont(&font84); break;
-    case 34: PANEL.selectFont(&font34); break;
+    case 1: PANEL->selectFont(&font1); break;
+    case 2: PANEL->selectFont(&font2); break;
+    case 3: PANEL->selectFont(&font3); break;
+    case 4: PANEL->selectFont(&font4); break;
+    case 5: PANEL->selectFont(&font5); break;
+    case 6: PANEL->selectFont(&font6); break;
+    case 7: PANEL->selectFont(&font7); break;
+    case 8: PANEL->selectFont(&font8); break;
+    case 9: PANEL->selectFont(&font9); break;
+    case 10: PANEL->selectFont(&font10); break;
+    case 11: PANEL->selectFont(&font11); break;
+    case 12: PANEL->selectFont(&font12); break;
+    case 13: PANEL->selectFont(&font13); break;
+    case 14: PANEL->selectFont(&font14); break;
+    case 15: PANEL->selectFont(&font15); break;
+    case 16: PANEL->selectFont(&font16); break;
+    case 17: PANEL->selectFont(&font17); break;
+    case 18: PANEL->selectFont(&font18); break;
+    case 19: PANEL->selectFont(&font19); break;
+    case 20: PANEL->selectFont(&font20); break;
+    case 21: PANEL->selectFont(&font21); break;
+    case 22: PANEL->selectFont(&font22); break;
+    case 23: PANEL->selectFont(&font23); break;
+    case 24: PANEL->selectFont(&font24); break;
+    case 25: PANEL->selectFont(&font25); break;
+    case 26: PANEL->selectFont(&font26); break;
+    case 27: PANEL->selectFont(&font27); break;
+    case 28: PANEL->selectFont(&font28); break;
+    case 29: PANEL->selectFont(&font29); break;
+    case 30: PANEL->selectFont(&font30); break;
+    case 31: PANEL->selectFont(&font31); break;
+    case 32: PANEL->selectFont(&font32); break;
+    case 33: PANEL->selectFont(&font84); break;
+    case 34: PANEL->selectFont(&font34); break;
   }
 
   char buf[100];
@@ -253,8 +258,8 @@ void writeToDisplay(int x, int y, String text, int fontColour, int fontSize) {
     default: fclr = fontColour; break;
   }
 
-  PANEL.setTextColor(fclr, BLACK);
-  PANEL.drawStringX(x, y, buf, fclr, 0);
+  PANEL->setTextColor(fclr, BLACK);
+  PANEL->drawStringX(x, y, buf, fclr, 0);
 }
 // Persist the last successfully synced time in its own EEPROM block,
 // separate from the MCU IP/port and PC Timer IP blocks, so a power cycle
@@ -307,6 +312,79 @@ bool loadMaxSpeedLimit(int &limit)
     }
 
     return true;
+}
+
+// Stores the selected panel type (1..5) in its own EEPROM block (bytes 8-9).
+// Never touches the MCU IP/port, PC Timer IP, saved time or max speed blocks.
+// Single commit for the index + flag write.
+void savePanelIndex(int idx)
+{
+    EEPROM.write(EEPROM_PANEL_ADDR, idx);
+    EEPROM.write(EEPROM_ADDR_PANEL_FLAG, EEPROM_PANEL_FLAG_SET);
+    EEPROM.commit();
+
+    Serial.print("Panel type saved to EEPROM: ");
+    Serial.print(idx);
+    Serial.print(" (Driver: ");
+    Serial.print(panelDriverName(idx));
+    Serial.println(")");
+}
+
+// Returns false if no panel type has ever been saved (flag byte not set -
+// blank EEPROM or older firmware) or the stored index is outside 1..5.
+bool loadPanelIndex(int &idx)
+{
+    if (EEPROM.read(EEPROM_ADDR_PANEL_FLAG) != EEPROM_PANEL_FLAG_SET)
+    {
+        return false;
+    }
+
+    idx = EEPROM.read(EEPROM_PANEL_ADDR);
+
+    // Safety validation
+    if (idx < 1 || idx > 5)
+    {
+        return false;
+    }
+
+    return true;
+}
+
+const char* panelDriverName(int idx)
+{
+    switch (idx) {
+      case 1: return PANEL_1_DRIVER;
+      case 2: return PANEL_2_DRIVER;
+      case 3: return PANEL_3_DRIVER;
+      case 4: return PANEL_4_DRIVER;
+      case 5: return PANEL_5_DRIVER;
+      default: return "UNKNOWN";
+    }
+}
+
+// Constructs ONLY the selected panel class. Each DMD_RGB<> instance claims
+// PIO state machines / DMA channels / timers and allocates its own frame
+// buffer, so constructing more than one would conflict on the RP2040.
+DMD_RGB_BASE* createPanel(int idx)
+{
+    switch (idx) {
+      case 2:
+        return new DMD_RGB<PANEL_2_TYPE, PANELCOLORMODE>(addressMuxList, PIN_nOE, PIN_SCLK, RGBPinsList,
+                                                         DISPLAYS_ACROSS, DISPLAYS_DOWN, ENABLE_DUAL_BUFFER);
+      case 3:
+        return new DMD_RGB<PANEL_3_TYPE, PANELCOLORMODE>(addressMuxList, PIN_nOE, PIN_SCLK, RGBPinsList,
+                                                         DISPLAYS_ACROSS, DISPLAYS_DOWN, ENABLE_DUAL_BUFFER);
+      case 4:
+        return new DMD_RGB<PANEL_4_TYPE, PANELCOLORMODE>(addressMuxList, PIN_nOE, PIN_SCLK, RGBPinsList,
+                                                         DISPLAYS_ACROSS, DISPLAYS_DOWN, ENABLE_DUAL_BUFFER);
+      case 5:
+        return new DMD_RGB<PANEL_5_TYPE, PANELCOLORMODE>(addressMuxList, PIN_nOE, PIN_SCLK, RGBPinsList,
+                                                         DISPLAYS_ACROSS, DISPLAYS_DOWN, ENABLE_DUAL_BUFFER);
+      case 1:
+      default:
+        return new DMD_RGB<PANEL_1_TYPE, PANELCOLORMODE>(addressMuxList, PIN_nOE, PIN_SCLK, RGBPinsList,
+                                                         DISPLAYS_ACROSS, DISPLAYS_DOWN, ENABLE_DUAL_BUFFER);
+    }
 }
 // Reads the PC NTP server IP from EEPROM. Returns false if none has ever
 // been saved (fresh EEPROM, or EEPROM still holding data from older
@@ -371,6 +449,24 @@ bool isValidMaxSpeedToken(const String &s, int &value)
 
     value = s.toInt();
     return value >= 1 && value <= 999;
+}
+
+// Rejects anything that isn't a plain decimal integer in [1, 5], so a
+// malformed PANEL command can never silently become 0 through
+// String::toInt() (same rationale as isValidOctet() above).
+bool isValidPanelToken(const String &s, int &value)
+{
+    if (s.length() == 0 || s.length() > 3)
+        return false;
+
+    for (unsigned int i = 0; i < s.length(); i++)
+    {
+        if (!isDigit(s[i]))
+            return false;
+    }
+
+    value = s.toInt();
+    return value >= 1 && value <= 5;
 }
 
 // Original UDP NTP request/response, unchanged, except the server IP is now
@@ -541,10 +637,10 @@ void configureEthernet(IPAddress deviceIP)
   Serial.println(Ethernet.localIP());
 }
 void Headline(const char* text, int color) {
-  PANEL.selectFont(&font8);
-  PANEL.setTextColor(color, BLACK);
-  PANEL.drawStringX(3, 0, text, color, 0);
-  PANEL.swapBuffers(true);
+  PANEL->selectFont(&font8);
+  PANEL->setTextColor(color, BLACK);
+  PANEL->drawStringX(3, 0, text, color, 0);
+  PANEL->swapBuffers(true);
 }
 
 // ---- SPEED display / overspeed blink thresholds ----
@@ -565,7 +661,7 @@ bool speedNumberVisible = true;     // current blink phase (drawn vs blanked)
 unsigned long speedBlinkStart = 0;      // millis() when blinking (re)started
 unsigned long speedBlinkLastToggle = 0; // millis() of the last visible/blank toggle
 
-// Y coordinate drawTimeCounter() draws the clock at (PANEL.drawStringX(61, 80, ...)).
+// Y coordinate drawTimeCounter() draws the clock at (PANEL->drawStringX(61, 80, ...)).
 // drawTimeCounter() itself is off-limits to change, so this is kept as a named
 // constant here purely so the speed-number blank rectangle below can never reach
 // down into the timer's row.
@@ -614,7 +710,7 @@ void getSpeedNumberRect(int vehicleSpeed, int &x, int &y, int &w, int &h) {
 // Draws just the speed number glyph (unchanged font/positioning/color logic
 // from the original displaySpeed()).
 void drawSpeedNumber(int vehicleSpeed, int color) {
-  PANEL.selectFont(&font29);
+  PANEL->selectFont(&font29);
 
   int x, y, w, h;
   getSpeedNumberRect(vehicleSpeed, x, y, w, h);
@@ -622,8 +718,8 @@ void drawSpeedNumber(int vehicleSpeed, int color) {
   char sp[10] = "";
   sprintf(sp, "%d" , vehicleSpeed);
 
-  PANEL.setTextColor(color, BLACK);
-  PANEL.drawStringX(x, y, sp, color, 0);
+  PANEL->setTextColor(color, BLACK);
+  PANEL->drawStringX(x, y, sp, color, 0);
 }
 
 // Blanks only the rectangle the speed number occupies - never the headline
@@ -636,7 +732,7 @@ void blankSpeedNumber(int vehicleSpeed) {
 }
 
 void displaySpeed(int vehicleSpeed, int colorCase) {
-  PANEL.clearScreen(true);
+  PANEL->clearScreen(true);
   bool overspeed = vehicleSpeed > maxSpeedLimit;
   bool shouldBlink = vehicleSpeed > maxSpeedLimit;
 
@@ -660,7 +756,7 @@ void displaySpeed(int vehicleSpeed, int colorCase) {
   // the whole display. Lowering brightness only for red draws keeps the
   // current draw (and the bleed) contained.
   bool usesRed = overspeed || (color == RED);
-  PANEL.setBrightness(usesRed ? (MaxPanelBrightness / 2) : MaxPanelBrightness);
+  PANEL->setBrightness(usesRed ? (MaxPanelBrightness / 2) : MaxPanelBrightness);
 
   Headline(overspeed ? "OVERSPEED" : "YOUR SPEED", overspeed ? RED : WHITE);
 
@@ -685,7 +781,7 @@ void displaySpeed(int vehicleSpeed, int colorCase) {
   }
 
   drawSpeedNumber(vehicleSpeed, color);
-  PANEL.swapBuffers(true);
+  PANEL->swapBuffers(true);
 }
 
 // Advances the non-blocking 5-second overspeed blink. Must be called every
@@ -704,7 +800,7 @@ void updateOverspeedBlink() {
     if (!speedNumberVisible) {
       speedNumberVisible = true;
       drawSpeedNumber(currentSpeedValue, currentSpeedColor);
-      PANEL.swapBuffers(true);
+      PANEL->swapBuffers(true);
     }
     return;
   }
@@ -718,18 +814,16 @@ void updateOverspeedBlink() {
     else
       blankSpeedNumber(currentSpeedValue);
 
-    PANEL.swapBuffers(true);
+    PANEL->swapBuffers(true);
   }
 }
 
 void checkHardReset() {
   // lowSince must restart every time the pin goes HIGH again, otherwise a
   // single brief LOW glitch (long after boot) looks like a full 10s hold
-  // and wipes the saved IP immediately. triggered stops the reset from
-  // firing on every loop for as long as the button stays held past 10s.
+  // and wipes the EEPROM immediately.
   static unsigned long lowSince = 0;
   static bool wasLow = false;
-  static bool triggered = false;
 
   bool isLow = (digitalRead(HARDRST) == LOW);
 
@@ -737,23 +831,36 @@ void checkHardReset() {
     if (!wasLow) {
       lowSince = millis();
       wasLow = true;
-      triggered = false;
     }
-    else if (!triggered && millis() - lowSince > 10000) {
-      // Resets the MCU IP/port to defaults only. The PC Timer IP
-      // (EEPROM_TIMER_PC_IP_ADDR block) is intentionally left untouched.
-      EEPROM.write(EEPROM_IP_ADDR + 0, 192);
-      EEPROM.write(EEPROM_IP_ADDR + 1, 168);
-      EEPROM.write(EEPROM_IP_ADDR + 2, 0);
-      EEPROM.write(EEPROM_IP_ADDR + 3, 125);
-      EEPROM.write(EEPROM_PORT_ADDR, 255);
+    else if (millis() - lowSince > 10000) {
+      // Factory reset: every EEPROM byte goes back to blank 0xFF, so the
+      // next boot falls back to the config.h defaults exactly like a fresh
+      // board (MCU IP ip_array, port SERVER_PORT, PC Timer IP
+      // default_pc_timer_ip_array, no saved time, DEFAULT_MAX_SPEED_LIMIT).
+      // The panel type (bytes 8-9) is intentionally kept - wiping it would
+      // boot a non-default panel with the wrong driver and a blank display.
+      for (size_t addr = 0; addr < EEPROM.length(); addr++) {
+        if (addr == EEPROM_PANEL_ADDR || addr == EEPROM_ADDR_PANEL_FLAG)
+          continue;
+        EEPROM.write(addr, 0xFF);
+      }
       EEPROM.commit();
-      triggered = true;
+
+      Serial.println("HARD RESET: EEPROM wiped (panel type kept). Release button to reboot.");
+
+      // Heartbeat LED stays solid until the button is released. Rebooting
+      // only after release stops the next boot from seeing HARDRST still
+      // LOW and wiping/rebooting again.
+      digitalWrite(HeartBeatLed, HIGH);
+      while (digitalRead(HARDRST) == LOW) {
+        delay(10);
+      }
+
+      rp2040.reboot();
     }
   }
   else {
     wasLow = false;
-    triggered = false;
   }
 }
 String getMessageEthernet() {
@@ -927,6 +1034,64 @@ int parseCommand(String str) {
         Serial.println(maxSpeedLimit);
       }
     }
+    else if (firstValue == "PANEL") {
+      // PANEL,<n> - n = 1..5 selects PANEL_n_TYPE from config.h. The panel
+      // class is a compile-time template parameter, so a new type can only
+      // take effect by saving it to EEPROM and rebooting.
+      String panelValue = secondValue;
+
+      // Telnet clients send a trailing CR/LF - strip it before validating.
+      panelValue.trim();
+
+      int newPanel;
+
+      if (!isValidPanelToken(panelValue, newPanel))
+      {
+        // Distinguish "not a plain number" from "number out of range"
+        // instead of relying on String::toInt()'s silent 0-on-garbage.
+        bool allDigits = panelValue.length() > 0;
+        for (unsigned int i = 0; i < panelValue.length(); i++) {
+          if (!isDigit(panelValue[i])) { allDigits = false; break; }
+        }
+
+        if (allDigits) {
+          client.print("ERROR,PANEL,RANGE");
+          Serial.println("PANEL rejected: value out of range.");
+        } else {
+          client.print("ERROR,PANEL,INVALID");
+          Serial.println("PANEL rejected: invalid value.");
+        }
+      }
+      else if (newPanel == activePanelIndex)
+      {
+        // Already running this panel type - no EEPROM write, no reboot.
+        client.print("PANEL,");
+        client.print(newPanel);
+        client.print(",ACTIVE");
+
+        Serial.print("PANEL ");
+        Serial.print(newPanel);
+        Serial.println(" already active - nothing changed.");
+      }
+      else
+      {
+        savePanelIndex(newPanel);
+
+        client.print("PANEL,");
+        client.print(newPanel);
+        client.print(",SAVED,REBOOTING");
+
+        Serial.println("Rebooting to apply new panel type...");
+
+        // Give the W5500 time to actually send the reply before the
+        // connection is closed and the chip is reset.
+        client.flush();
+        delay(200);
+        client.stop();
+
+        rp2040.reboot();
+      }
+    }
   }
   return -1;
 }
@@ -957,6 +1122,24 @@ void HeartBeat()
 void setup() {
   Serial.begin(115200);
   EEPROM.begin(64);
+
+  // Panel type must be known before anything touches PANEL - construct only
+  // the selected DMD_RGB<> class here. PANEL->init() still runs further down.
+  int savedPanel;
+  bool panelLoaded = loadPanelIndex(savedPanel);
+  activePanelIndex = panelLoaded ? savedPanel : DEFAULT_PANEL_INDEX;
+
+  Serial.print(panelLoaded ? "Loaded Panel Type from EEPROM: " : "Using Default Panel Type: ");
+  Serial.print(activePanelIndex);
+  Serial.print(" (Driver: ");
+  Serial.print(panelDriverName(activePanelIndex));
+  Serial.println(")");
+
+  if (!panelLoaded)
+      savePanelIndex(activePanelIndex);
+
+  PANEL = createPanel(activePanelIndex);
+
   pinMode(ETHERNET_RST_PIN, OUTPUT);
   digitalWrite(ETHERNET_RST_PIN, LOW);
   delay(5);
@@ -1033,13 +1216,13 @@ else
   }
   pinMode(HeartBeatLed, OUTPUT);
   pinMode(HARDRST, INPUT_PULLUP);
-  PANEL.init();
-  PANEL.setBrightness(MaxPanelBrightness);
+  PANEL->init();
+  PANEL->setBrightness(MaxPanelBrightness);
     // Boot splash - show the logo for 5 seconds, then clear.
-//  PANEL.drawRGBBitmap(0, 0, flag, 128, 96);
-  PANEL.swapBuffers(true);
+//  PANEL->drawRGBBitmap(0, 0, flag, 128, 96);
+  PANEL->swapBuffers(true);
   delay(5000);
-  PANEL.clearScreen(true);
+  PANEL->clearScreen(true);
 }
 
 void loop() {
@@ -1059,7 +1242,7 @@ void loop() {
 
     // Counter continuously run
     drawTimeCounter();
-    PANEL.swapBuffers(true);
+    PANEL->swapBuffers(true);
 
     checkHardReset();
 }

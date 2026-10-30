@@ -36,10 +36,27 @@ uint8_t RGBPinsList[] = { 11, 0, 1, 2, 3, 4, 5 }; // CLK, R0, G0, B0, R1, G1, B1
 #define DISPLAYS_ACROSS 4              
 #define DISPLAYS_DOWN 3
 #define ENABLE_DUAL_BUFFER false
-#define PANELTYPE   RGB32x32_S8_maxmurugan                       //RGB32x32plainS16
 #define PANELCOLORMODE COLOR_4BITS
 #define MaxPanelBrightness 255
 #define MinPanelBrightness 0
+
+/*
+ * PANEL DRIVER TYPES (selected at runtime by the PANEL,<n> command, n = 1..5)
+ * The chosen index is stored in EEPROM (EEPROM_PANEL_ADDR) and only the
+ * matching DMD_RGB<> object is constructed at boot - see createPanel().
+ */
+#define PANEL_1_TYPE  RGB32x32_S8_maxmurugan  // Driver: 2037
+#define PANEL_2_TYPE  RGB32x32_S8_maxmurugan  // Driver: SM16208
+#define PANEL_3_TYPE  RGB32x32_S8_SM16169     // Driver: SM16169 + 32019
+#define PANEL_4_TYPE  RGB32x32_S8_SM16169     // Driver: SM5166PS
+#define PANEL_5_TYPE  RGB32x32_S8_Lampro      // Driver: DP32019B + SE2603
+
+// Driver names printed on Serial at boot / after a PANEL command.
+#define PANEL_1_DRIVER "2037"
+#define PANEL_2_DRIVER "SM16208"
+#define PANEL_3_DRIVER "SM16169 + 32019"
+#define PANEL_4_DRIVER "SM5166PS"
+#define PANEL_5_DRIVER "DP32019B + SE2603"
 
 /*
  * COLOUR DEFINES
@@ -82,10 +99,12 @@ const int default_pc_timer_ip_array[4] = {192, 168, 0, 11};
 #define TIME_ZONE_OFFSET_SECONDS (5 * 3600 + 30 * 60)
 
 /*
-   EEPROM LAYOUT (EEPROM.begin(64) - 64 bytes available, this uses 0-24, 40-44)
+   EEPROM LAYOUT (EEPROM.begin(64) - 64 bytes available, this uses 0-5, 8-14, 20-24, 40-44)
    MCU IP octets       : bytes 0-3   (EEPROM_IP_ADDR .. +3)
    MCU server port     : byte  5     (EEPROM_PORT_ADDR)
-   (bytes 6-9 reserved/unused - kept clear as a gap)
+   (bytes 6-7 reserved/unused - kept clear as a gap)
+   Panel type index    : byte  8     (EEPROM_PANEL_ADDR, 1..5 - see PANEL_n_TYPE)
+   Panel type valid    : byte  9     (EEPROM_ADDR_PANEL_FLAG, EEPROM_PANEL_FLAG_SET = valid)
    PC Timer IP octets  : bytes 10-13 (EEPROM_TIMER_PC_IP_ADDR .. +3)
    PC Timer IP valid   : byte  14    (EEPROM_TIMER_PC_IP_VALID_ADDR, EEPROM_TIMER_PC_IP_VALID_MAGIC = valid)
    (bytes 15-19 reserved/unused - kept clear as a gap)
@@ -98,10 +117,20 @@ const int default_pc_timer_ip_array[4] = {192, 168, 0, 11};
    Each block has its own address range so a SET command can never overwrite
    the PC Timer IP or the saved time, a TIMERIP command can never overwrite
    the MCU IP, a time sync can never overwrite either IP, and a MAXLIMIT
-   command can never overwrite any of the above (or vice versa).
+   command can never overwrite any of the above (or vice versa). A PANEL
+   command only writes bytes 8-9.
+
+   Hard reset (HARDRST held LOW > 10s) sets every byte EXCEPT 8-9 back to
+   blank 0xFF and reboots, so all other settings return to the defaults
+   above while the panel type is kept.
 */
 #define EEPROM_IP_ADDR                 0
 #define EEPROM_PORT_ADDR               5
+
+#define EEPROM_PANEL_ADDR              8    // Byte 8 (Stores 1..5)
+#define EEPROM_ADDR_PANEL_FLAG         9    // Byte 9 (Dedicated Flag for Panel)
+#define EEPROM_PANEL_FLAG_SET          0x5A // Separate flag for Panel Type
+#define DEFAULT_PANEL_INDEX            1
 
 #define EEPROM_TIMER_PC_IP_ADDR        10
 #define EEPROM_TIMER_PC_IP_VALID_ADDR  14

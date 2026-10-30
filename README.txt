@@ -127,10 +127,19 @@ syncNTPTime() is only ever called from setup() -- never from loop().
  HARD RESET
 --------------------------------------------------------------------
 Holding the hard-reset button (GPIO 27) LOW for more than 10
-seconds resets the MCU IP ONLY to 192.168.0.125 (port byte to 255)
-in EEPROM. The PC NTP IP and the last saved time are left
-untouched. The new IP takes effect on the next power cycle / reset
-(the board does not reboot itself automatically).
+seconds erases the EEPROM (every byte back to blank 0xFF) EXCEPT
+the panel type (bytes 8-9). The heartbeat LED then stays ON; release
+the button and the board reboots itself with the defaults:
+
+  MCU IP          192.168.0.125, port 1000
+  PC NTP IP       192.168.0.11
+  Saved time      none (timer runs from boot until NTP sync)
+  Max speed       100
+  Panel type      KEPT (whatever PANEL,<n> last set)
+
+The 10 s count only starts once setup() has finished (about 6-8 s
+after power-on), so if the button is held from power-on it must be
+held for roughly 16-18 s.
 
 --------------------------------------------------------------------
  FIREWALL CONFIGURATION (WINDOWS PC SIDE)
