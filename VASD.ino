@@ -1,17 +1,8 @@
 #include <SPI.h>
 #include <EEPROM.h>
 #include <Ethernet.h>
-#include <EthernetUdp.h>
-#include "stm_int.h"
-#include "bitmap.h"
-#include <stdio.h>
-#include <math.h>
-#include <stdlib.h>
 #include "config.h"
-#include "commands_helper.h"
 #include "DMD_RGB.h"
-#include <stdio.h>
-
 
 #include "fonts/FONT8.h"
 #include "fonts/FONT10.h"
@@ -45,40 +36,11 @@
 #include "fonts/FONT66.h"
 #include "fonts/FONT68.h"
 #include "fonts/FONT70.h"
-#include "fonts/FONT86.h"
 #include "fonts/FONT95.h"
-
-#include "fonts/Bahnschrift_Condensed30_b_033_126.h"
-#include "fonts/Bahnschrift_Condensed36_b_037_057.h"
-//#include "Bahnschrift_Condensed48_b_037_057.h"
 #include "fonts/Microsoft_Sans_Serif84_033_126.h"
-//#include "gfx_fonts/GlametrixBold12pt7b.h"
-#include "st_fonts/SystemFont5x7.h"
-
-const uint16_t* bitmaps[] = {flag};
-
-unsigned long timerStart = 0;
-EthernetUDP ntpUDP;
-
-// The PC NTP server IP is no longer hardcoded here - it is read from EEPROM
-// (falls back to config.h's default_pc_timer_ip_array) inside syncNTPTime().
-const unsigned int NTP_PORT = 123;
-
-// Base time used by the display timer. Still obtained via NTP - only the
-// variable names were generalized (previously ntpTime / ntpSynced).
-unsigned long baseUnixTime = 0;
-bool timeSynced = false;
-
-struct adc {
-  volatile uint32_t CS, RESULT,
-           FCS, FIFO, DIV, INTR, INTE, INTF,
-           INTS;
-};
-#define ADC ((struct adc*)0x4004C000)
 
 EthernetClient client;
 EthernetServer server = EthernetServer(SERVER_PORT);
-String  AliveN = "START,ALIVE,";
 
 DMD_RGB <PANELTYPE, PANELCOLORMODE> PANEL(
   addressMuxList,
@@ -121,225 +83,278 @@ DMD_Standard_Font font29(FONT64);
 DMD_Standard_Font font30(FONT66);
 DMD_Standard_Font font31(FONT68);
 DMD_Standard_Font font32(FONT70);
-DMD_Standard_Font font33(FONT86);
+DMD_Standard_Font font33(Microsoft_Sans_Serif84_033_126);
 DMD_Standard_Font font34(FONT95);
 
+// <font> codes of the |T| / |C| commands. FONT_TABLE[code] is that font.
+// Codes 1-32 are Arial Bold, 8px to 70px tall; 33 is Microsoft Sans Serif
+// 84px; 34 is Arial Bold 95px. Codes go up in size, which autoFitFont()
+// relies on.
+DMD_Standard_Font* const FONT_TABLE[] = {
+  nullptr,  // 0 - not a valid code
+  &font1,  &font2,  &font3,  &font4,  &font5,  &font6,  &font7,  &font8,
+  &font9,  &font10, &font11, &font12, &font13, &font14, &font15, &font16,
+  &font17, &font18, &font19, &font20, &font21, &font22, &font23, &font24,
+  &font25, &font26, &font27, &font28, &font29, &font30, &font31, &font32,
+  &font33, &font34
+};
+const int FONT_COUNT = sizeof(FONT_TABLE) / sizeof(FONT_TABLE[0]);
 
-DMD_Standard_Font fontHeadline(Bahnschrift_Condensed30_b_033_126);
-DMD_Standard_Font font36(Bahnschrift_Condensed36_b_037_057);
-DMD_Standard_Font font84(Microsoft_Sans_Serif84_033_126);
+// Longest <text> a |T| / |C| command may carry.
+#define MAX_TEXT_LEN 32
 
-float getTemperature();
+// How long HARDRST must stay at GND before the EEPROM is erased.
+#define HARD_RESET_HOLD_MS 3000UL
+
 void HeartBeat();
 void checkHardReset();
 String getMessageEthernet();
 int parseCommand(String str);
-void printAlive();
-void writeToDisplay();
-void drawImage(int imageSize);
-void clearDisplay(int x1, int x2, int y1, int y2);
-bool loadPCTimerIP(IPAddress &ip);
-void savePCTimerIP(byte o0, byte o1, byte o2, byte o3);
 bool isValidOctet(const String &s);
-bool syncNTPTime();
-void getSpeedNumberRect(int vehicleSpeed, int &x, int &y, int &w, int &h);
-void drawSpeedNumber(int vehicleSpeed, int color);
-void blankSpeedNumber(int vehicleSpeed);
-void updateOverspeedBlink();
+void parsePanelCommand(const String &line);
 
-void clearDisplay(int x1, int y1, int x2, int y2) {
-  int i = x1;
-  while (y1 < y2) {
-    while (i < x2) {
-      PANEL.drawPixel(i, y1, BLACK);
-      i++;
-    }
-    y1++;
-    i = x1;
+// <color> codes of the |T| command. Unknown codes fall back to WHITE so the
+// text is always visible.
+uint16_t colorFromCode(int code) {
+  switch (code) {
+    case 1: return RED;
+    case 2: return GREEN;
+    case 3: return YELLOW;
+    case 4: return BLUE;
+    case 5: return MAGENTA;
+    case 6: return CYAN;
+    case 7: return WHITE;
+    default: return WHITE;
   }
 }
 
-void drawTimeCounter()
-{
-    unsigned long displaySeconds;
+// Finds the first and last pixel rows that are actually lit when `text` is
+// drawn in `font`, relative to the text's top edge. Font cells are taller
+// than the glyphs (FONT48 digits only use rows 3-37 of a 49-row cell), so
+// auto-placed text is centred on what is visible, not on the cell. Mirrors
+// the bit layout DMD::drawChar() uses for standard fonts. Returns false (and
+// the whole cell) if no pixel of the text is lit.
+bool textInkRows(DMD_Standard_Font* font, const char* text, int &top, int &bottom) {
+  int h = font->get_height();
+  int bytes = (h + 7) / 8;
+  top = h;
+  bottom = -1;
 
-    if (timeSynced)
-    {
-        // Wall-clock time: unix time at sync + seconds elapsed since sync,
-        // converted from UTC to local time-of-day.
-        unsigned long currentUnixTime = baseUnixTime + (millis() - timerStart) / 1000;
-        displaySeconds = (currentUnixTime + TIME_ZONE_OFFSET_SECONDS) % 86400UL;
+  for (const char* p = text; *p; p++) {
+    unsigned char c = *p;
+    if (!font->is_char_in(c))
+      continue;
+
+    int w = font->get_char_width(c);
+    uint16_t index = font->get_bitmap_index(c);
+
+    for (int j = 0; j < w; j++) {
+      for (int i = 0; i < bytes; i++) {
+        uint8_t data = pgm_read_byte(font->font_ptr + index + j + (i * w));
+        int offset = (i == bytes - 1 && bytes > 1) ? h - 8 : i * 8;
+        for (int k = 0; k < 8; k++) {
+          int row = offset + k;
+          if ((data & (1 << k)) && row >= i * 8 && row <= h) {
+            if (row < top) top = row;
+            if (row > bottom) bottom = row;
+          }
+        }
+      }
     }
-    else
-    {
-        // No valid time yet - fall back to elapsed-since-boot stopwatch.
-        displaySeconds = (millis() - timerStart) / 1000;
-    }
-
-    int hours   = displaySeconds / 3600;
-    int minutes = (displaySeconds % 3600) / 60;
-    int seconds = displaySeconds % 60;
-
-    char timeStr[9];
-
-    sprintf(timeStr, "%02d:%02d:%02d",
-            hours,
-            minutes,
-            seconds);
-
-    // Small font for bottom timer
-    PANEL.selectFont(&font7);   // FONT10
-
-    PANEL.setTextColor(WHITE, BLACK);
-
-    // 128x96 display
-    // FONT10 approx. 10 px height
-    // Bottom-right position
-    PANEL.drawStringX(61, 80, timeStr, WHITE, 0);
-}
-void writeToDisplay(int x, int y, String text, int fontColour, int fontSize) {
-  switch (fontSize) {
-    case 1: PANEL.selectFont(&font1); break;
-    case 2: PANEL.selectFont(&font2); break;
-    case 3: PANEL.selectFont(&font3); break;
-    case 4: PANEL.selectFont(&font4); break;
-    case 5: PANEL.selectFont(&font5); break;
-    case 6: PANEL.selectFont(&font6); break;
-    case 7: PANEL.selectFont(&font7); break;
-    case 8: PANEL.selectFont(&font8); break;
-    case 9: PANEL.selectFont(&font9); break;
-    case 10: PANEL.selectFont(&font10); break;
-    case 11: PANEL.selectFont(&font11); break;
-    case 12: PANEL.selectFont(&font12); break;
-    case 13: PANEL.selectFont(&font13); break;
-    case 14: PANEL.selectFont(&font14); break;
-    case 15: PANEL.selectFont(&font15); break;
-    case 16: PANEL.selectFont(&font16); break;
-    case 17: PANEL.selectFont(&font17); break;
-    case 18: PANEL.selectFont(&font18); break;
-    case 19: PANEL.selectFont(&font19); break;
-    case 20: PANEL.selectFont(&font20); break;
-    case 21: PANEL.selectFont(&font21); break;
-    case 22: PANEL.selectFont(&font22); break;
-    case 23: PANEL.selectFont(&font23); break;
-    case 24: PANEL.selectFont(&font24); break;
-    case 25: PANEL.selectFont(&font25); break;
-    case 26: PANEL.selectFont(&font26); break;
-    case 27: PANEL.selectFont(&font27); break;
-    case 28: PANEL.selectFont(&font28); break;
-    case 29: PANEL.selectFont(&font29); break;
-    case 30: PANEL.selectFont(&font30); break;
-    case 31: PANEL.selectFont(&font31); break;
-    case 32: PANEL.selectFont(&font32); break;
-    case 33: PANEL.selectFont(&font84); break;
-    case 34: PANEL.selectFont(&font34); break;
   }
 
-  char buf[100];
-  text.toCharArray(buf, text.length() + 1);
-  int fclr = 0;
-  //fclr = fontColour;
+  if (bottom < top) {
+    top = 0;
+    bottom = h - 1;
+    return false;
+  }
+  return true;
+}
 
-  switch (fontColour) {
-    case 1: fclr = BLACK; break;
-    case 2: fclr = BLUE; break;
-    case 3: fclr = RED; break;
-    case 4: fclr = GREEN; break;
-    case 5: fclr = CYAN; break;
-    case 6: fclr = MAGENTA; break;
-    case 7: fclr = YELLOW; break;
-    case 8: fclr = WHITE; break;
-    case 9: fclr = ORANGE; break;
-    default: fclr = fontColour; break;
+// Picks the biggest font in which `text` fits the whole panel - its width
+// within PANEL.width() and its lit rows within PANEL.height() - and returns
+// it with those lit rows. Falls back to the smallest font if none fits.
+DMD_Standard_Font* autoFitFont(const char* text, int &inkTop, int &inkBottom) {
+  for (int code = FONT_COUNT - 1; code >= 1; code--) {
+    DMD_Standard_Font* font = FONT_TABLE[code];
+    PANEL.selectFont(font);
+    if (PANEL.stringWidth(text) > PANEL.width())
+      continue;
+
+    textInkRows(font, text, inkTop, inkBottom);
+    if (inkBottom - inkTop + 1 <= PANEL.height())
+      return font;
   }
 
-  PANEL.setTextColor(fclr, BLACK);
-  PANEL.drawStringX(x, y, buf, fclr, 0);
+  textInkRows(FONT_TABLE[1], text, inkTop, inkBottom);
+  return FONT_TABLE[1];
 }
-// Persist the last successfully synced time in its own EEPROM block,
-// separate from the MCU IP/port and PC Timer IP blocks, so a power cycle
-// can restore it even if a fresh PC sync isn't available yet.
-void saveTimeToEEPROM(unsigned long unixTime)
-{
-    EEPROM.put(EEPROM_TIME_ADDR, unixTime);
-    EEPROM.write(EEPROM_TIME_VALID_ADDR, EEPROM_TIME_VALID_MAGIC);
+
+// Draws `text` in `color` (BLACK erases it again).
+// x = y = 0 is auto mode: the biggest font that fits the panel, centred on
+// the panel, and fontCode is ignored. Otherwise the top-left corner of the
+// text is (x, y) in FONT_TABLE[fontCode].
+void drawPanelText(int x, int y, const char* text, uint16_t color, int fontCode) {
+  DMD_Standard_Font* font;
+
+  if (x == 0 && y == 0) {
+    int inkTop, inkBottom;
+    font = autoFitFont(text, inkTop, inkBottom);
+    PANEL.selectFont(font);
+    x = (PANEL.width() - (int)PANEL.stringWidth(text)) / 2;
+    y = (PANEL.height() - (inkBottom - inkTop + 1)) / 2 - inkTop;
+  }
+  else {
+    font = FONT_TABLE[fontCode];
+    PANEL.selectFont(font);
+  }
+
+  PANEL.setTextColor(color, BLACK);
+  PANEL.drawStringX(x, y, text, color, 0);
+  PANEL.swapBuffers(true);
+}
+
+// Parses "<x>-<y>", both plain decimal numbers inside the panel.
+bool parsePosition(const String &s, int &x, int &y) {
+  int dash = s.indexOf('-');
+  if (dash < 0)
+    return false;
+
+  String xs = s.substring(0, dash);
+  String ys = s.substring(dash + 1);
+  if (xs.length() == 0 || xs.length() > 3 || ys.length() == 0 || ys.length() > 3)
+    return false;
+
+  for (unsigned int i = 0; i < xs.length(); i++)
+    if (!isDigit(xs[i])) return false;
+  for (unsigned int i = 0; i < ys.length(); i++)
+    if (!isDigit(ys[i])) return false;
+
+  x = xs.toInt();
+  y = ys.toInt();
+  return x < PANEL.width() && y < PANEL.height();
+}
+
+// Handles the commands from the VASD protocol PDF:
+//   |T|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   draw text
+//   |C|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   erase that text
+//   |C|0-0|CLEAR|0|0|1|0|                                 clear whole display
+// x-y = 0-0 is auto mode: the text is drawn as big as the panel allows,
+// centred, and <font> is ignored. A |T| in auto mode clears the panel first;
+// a |T| at any other position is drawn on top of what is already shown.
+// <effect> and <reserve> are accepted but not used.
+void parsePanelCommand(const String &line) {
+  const int MAX_FIELDS = 7;
+  String field[MAX_FIELDS];
+  int count = 0;
+  int start = 1;  // skip the leading '|'
+
+  while (count < MAX_FIELDS) {
+    int bar = line.indexOf('|', start);
+    if (bar < 0)
+      break;
+    field[count++] = line.substring(start, bar);
+    start = bar + 1;
+  }
+
+  if (count < 5) {
+    Serial.println("Panel command rejected: too few fields.");
+    return;
+  }
+
+  String cmd = field[0];
+  String text = field[2];
+
+  if (cmd != "T" && cmd != "C") {
+    Serial.println("Panel command rejected: unknown command.");
+    return;
+  }
+
+  if (cmd == "C" && text == "CLEAR") {
+    PANEL.clearScreen(true);
+    PANEL.swapBuffers(true);
+    return;
+  }
+
+  int x, y;
+  if (!parsePosition(field[1], x, y)) {
+    Serial.println("Panel command rejected: bad x-y position.");
+    return;
+  }
+
+  if (text.length() == 0 || text.length() > MAX_TEXT_LEN) {
+    Serial.println("Panel command rejected: text empty or too long.");
+    return;
+  }
+
+  bool autoMode = (x == 0 && y == 0);
+  int fontCode = field[4].toInt();
+  if (!autoMode && (fontCode < 1 || fontCode >= FONT_COUNT)) {
+    Serial.println("Panel command rejected: bad font code.");
+    return;
+  }
+
+  char buf[MAX_TEXT_LEN + 1];
+  text.toCharArray(buf, sizeof(buf));
+
+  if (cmd == "T") {
+    uint16_t color = colorFromCode(field[3].toInt());
+
+    if (autoMode)
+      PANEL.clearScreen(true);
+
+    // A large red glyph lights a lot of red LEDs at once, which this panel
+    // chain's wiring can't fully power - it shows up as a red wash across
+    // the whole display. Lowering brightness only for red draws keeps the
+    // current draw (and the bleed) contained.
+    PANEL.setBrightness(color == RED ? (MaxPanelBrightness / 2) : MaxPanelBrightness);
+
+    drawPanelText(x, y, buf, color, fontCode);
+  }
+  else {
+    // Drawing the same text in BLACK at the same place erases exactly it.
+    drawPanelText(x, y, buf, BLACK, fontCode);
+  }
+}
+
+// Holding HARDRST at GND for HARD_RESET_HOLD_MS erases the whole EEPROM and
+// reboots, so the board comes back up on config.h's ip_array. The pin must
+// read HIGH once before a hold counts, so a pin still held (or tied) to GND
+// after the reboot does not erase and reboot again in a loop.
+void checkHardReset() {
+  static bool armed = false;
+  static bool wasLow = false;
+  static unsigned long lowSince = 0;
+
+  if (digitalRead(HARDRST) != LOW) {
+    armed = true;
+    wasLow = false;
+    return;
+  }
+
+  if (!armed)
+    return;
+
+  if (!wasLow) {
+    wasLow = true;
+    lowSince = millis();
+    return;
+  }
+
+  if (millis() - lowSince >= HARD_RESET_HOLD_MS) {
+    for (int i = 0; i < EEPROM_SIZE; i++)
+      EEPROM.write(i, 0xFF);
     EEPROM.commit();
-}
 
-bool loadTimeFromEEPROM(unsigned long &unixTime)
-{
-    if (EEPROM.read(EEPROM_TIME_VALID_ADDR) != EEPROM_TIME_VALID_MAGIC)
-        return false;
-
-    EEPROM.get(EEPROM_TIME_ADDR, unixTime);
-    return true;
-}
-void saveMaxSpeedLimit(int limit)
-{
-    EEPROM.put(EEPROM_MAX_SPEED_ADDR, limit);
-
-    EEPROM.write(
-        EEPROM_MAX_SPEED_VALID_ADDR,
-        EEPROM_MAX_SPEED_VALID_MAGIC
-    );
-
-    EEPROM.commit();
-
-    Serial.print("Max speed limit saved to EEPROM: ");
-    Serial.println(limit);
-}
-
-
-bool loadMaxSpeedLimit(int &limit)
-{
-    if (EEPROM.read(EEPROM_MAX_SPEED_VALID_ADDR)
-        != EEPROM_MAX_SPEED_VALID_MAGIC)
-    {
-        return false;
-    }
-
-    EEPROM.get(EEPROM_MAX_SPEED_ADDR, limit);
-
-    // Safety validation
-    if (limit < 1 || limit > 999)
-    {
-        return false;
-    }
-
-    return true;
-}
-// Reads the PC NTP server IP from EEPROM. Returns false if none has ever
-// been saved (fresh EEPROM, or EEPROM still holding data from older
-// firmware that never wrote this block/magic byte) - the caller decides
-// the fallback (config.h's default_pc_timer_ip_array).
-bool loadPCTimerIP(IPAddress &ip)
-{
-    if (EEPROM.read(EEPROM_TIMER_PC_IP_VALID_ADDR) != EEPROM_TIMER_PC_IP_VALID_MAGIC)
-        return false;
-
-    ip = IPAddress(EEPROM.read(EEPROM_TIMER_PC_IP_ADDR + 0),
-                   EEPROM.read(EEPROM_TIMER_PC_IP_ADDR + 1),
-                   EEPROM.read(EEPROM_TIMER_PC_IP_ADDR + 2),
-                   EEPROM.read(EEPROM_TIMER_PC_IP_ADDR + 3));
-    return true;
-}
-
-// Stores the PC NTP server IP in its own EEPROM block. Never touches the
-// MCU IP/port block or the saved-time block. Single commit for the whole
-// 4-octet + magic-byte write.
-void savePCTimerIP(byte o0, byte o1, byte o2, byte o3)
-{
-    EEPROM.write(EEPROM_TIMER_PC_IP_ADDR + 0, o0);
-    EEPROM.write(EEPROM_TIMER_PC_IP_ADDR + 1, o1);
-    EEPROM.write(EEPROM_TIMER_PC_IP_ADDR + 2, o2);
-    EEPROM.write(EEPROM_TIMER_PC_IP_ADDR + 3, o3);
-    EEPROM.write(EEPROM_TIMER_PC_IP_VALID_ADDR, EEPROM_TIMER_PC_IP_VALID_MAGIC);
-    EEPROM.commit();
+    Serial.println("Hard reset: EEPROM erased, rebooting.");
+    delay(100);
+    rp2040.reboot();
+  }
 }
 
 // Rejects anything that isn't a plain decimal integer in [0, 255], so a
-// malformed SET/TIMERIP command can never write garbage into the IP EEPROM
-// blocks (String::toInt() silently returns 0 for non-numeric input).
+// malformed SET command can never write garbage into the IP EEPROM
+// block (String::toInt() silently returns 0 for non-numeric input).
 bool isValidOctet(const String &s)
 {
     if (s.length() == 0 || s.length() > 3)
@@ -355,168 +370,6 @@ bool isValidOctet(const String &s)
     return v >= 0 && v <= 255;
 }
 
-// Rejects anything that isn't a plain decimal integer in [1, 999], so a
-// malformed MAXLIMIT command can never silently become 0 through
-// String::toInt() (same rationale as isValidOctet() above).
-bool isValidMaxSpeedToken(const String &s, int &value)
-{
-    if (s.length() == 0 || s.length() > 3)
-        return false;
-
-    for (unsigned int i = 0; i < s.length(); i++)
-    {
-        if (!isDigit(s[i]))
-            return false;
-    }
-
-    value = s.toInt();
-    return value >= 1 && value <= 999;
-}
-
-// Original UDP NTP request/response, unchanged, except the server IP is now
-// read from EEPROM (via loadPCTimerIP()) instead of being hardcoded, and the
-// result is stored in baseUnixTime/timeSynced (previously ntpTime/ntpSynced).
-bool syncNTPTime()
-{
-    IPAddress ntpServer;
-    if (!loadPCTimerIP(ntpServer))
-    {
-        // No PC NTP IP configured yet - fall back to the compiled-in default
-        // so a fresh/blank EEPROM still has something to try until a
-        // TIMERIP command sets one.
-        ntpServer = IPAddress(default_pc_timer_ip_array[0], default_pc_timer_ip_array[1],
-                              default_pc_timer_ip_array[2], default_pc_timer_ip_array[3]);
-        Serial.println("PC NTP IP not set in EEPROM - using compiled-in default.");
-    }
-
-    const int NTP_PACKET_SIZE = 48;
-    byte packetBuffer[NTP_PACKET_SIZE];
-
-    memset(packetBuffer, 0, NTP_PACKET_SIZE);
-
-    // NTP request
-    packetBuffer[0] = 0b11100011;
-    packetBuffer[1] = 0;
-    packetBuffer[2] = 6;
-    packetBuffer[3] = 0xEC;
-
-    packetBuffer[12] = 49;
-    packetBuffer[13] = 0x4E;
-    packetBuffer[14] = 49;
-    packetBuffer[15] = 52;
-
-    // Do NOT clear timeSynced here. A TIMERIP command can trigger this call
-    // while a previously synced time is already running on the display -
-    // that time must keep running unchanged unless/until this call actually
-    // gets a valid NTP response. timeSynced/baseUnixTime are only touched
-    // below, on the success path.
-
-    Serial.println("----- NTP DEBUG -----");
-    Serial.print("Local IP: ");
-    Serial.println(Ethernet.localIP());
-    Serial.print("Gateway: ");
-    Serial.println(Ethernet.gatewayIP());
-    Serial.print("DNS: ");
-    Serial.println(Ethernet.dnsServerIP());
-    Serial.print("NTP Server: ");
-    Serial.println(ntpServer);
-    Serial.print("Link status: ");
-    switch (Ethernet.linkStatus())
-    {
-        case LinkON:  Serial.println("ON");  break;
-        case LinkOFF: Serial.println("OFF"); break;
-        default:      Serial.println("Unknown"); break;
-    }
-
-    // Ensure a previous failed/aborted NTP socket cannot prevent this request.
-    Serial.println("Opening UDP...");
-    ntpUDP.stop();
-    if (!ntpUDP.begin(2390))
-    {
-        Serial.println("NTP sync failed: UDP socket open failed");
-        return false;
-    }
-    Serial.println("UDP started");
-
-    Serial.println("Sending NTP request...");
-    if (!ntpUDP.beginPacket(ntpServer, NTP_PORT))
-    {
-        ntpUDP.stop();
-        Serial.println("NTP sync failed: NTP request creation failed");
-        return false;
-    }
-    ntpUDP.write(packetBuffer, NTP_PACKET_SIZE);
-    if (!ntpUDP.endPacket())
-    {
-        ntpUDP.stop();
-        Serial.println("NTP sync failed: NTP UDP send failed");
-        return false;
-    }
-
-    Serial.println("Waiting for NTP response...");
-
-    unsigned long start = millis();
-
-    // Wait max 2 seconds
-    while (millis() - start < 2000)
-    {
-        int packetSize = ntpUDP.parsePacket();
-
-        if (packetSize >= NTP_PACKET_SIZE)
-        {
-            ntpUDP.read(packetBuffer, NTP_PACKET_SIZE);
-
-            // NTP replies must be server/broadcast mode.
-            byte mode = packetBuffer[0] & 0x07;
-            if (mode != 4 && mode != 5)
-            {
-                ntpUDP.stop();
-                Serial.println("NTP sync failed: invalid NTP response");
-                return false;
-            }
-
-            // A zero stratum means the server itself is unsynchronized (Kiss-o'-Death).
-            if (packetBuffer[1] == 0)
-            {
-                ntpUDP.stop();
-                Serial.println("NTP sync failed: NTP server unsynchronized");
-                return false;
-            }
-
-            unsigned long highWord =
-                word(packetBuffer[40], packetBuffer[41]);
-
-            unsigned long lowWord =
-                word(packetBuffer[42], packetBuffer[43]);
-
-            unsigned long secondsSince1900 =
-                (highWord << 16) | lowWord;
-
-            const unsigned long seventyYears = 2208988800UL;
-
-            baseUnixTime = secondsSince1900 - seventyYears;
-
-            ntpUDP.stop();
-
-            Serial.println("NTP sync succeeded");
-            Serial.print("Unix time: ");
-            Serial.println(baseUnixTime);
-
-            timeSynced = true;
-            saveTimeToEEPROM(baseUnixTime);
-
-            return true;
-        }
-
-        delay(10);
-    }
-
-    ntpUDP.stop();
-
-    Serial.println("NTP sync failed: timeout/no response");
-
-    return false;
-}
 
 // Apply a static address using the same network settings at boot and after SET.
 void configureEthernet(IPAddress deviceIP)
@@ -532,7 +385,7 @@ void configureEthernet(IPAddress deviceIP)
 
   Ethernet.begin(SERVER_MAC, deviceIP, dnsServer, gateway, subnet);
 
-  // Let the network settle before the server/NTP socket comes up.
+  // Let the network settle before the server socket comes up.
   delay(500);
 
   server.begin();
@@ -540,222 +393,7 @@ void configureEthernet(IPAddress deviceIP)
   Serial.print("Ethernet IP applied: ");
   Serial.println(Ethernet.localIP());
 }
-void Headline(const char* text, int color) {
-  PANEL.selectFont(&font8);
-  PANEL.setTextColor(color, BLACK);
-  PANEL.drawStringX(3, 0, text, color, 0);
-  PANEL.swapBuffers(true);
-}
 
-// ---- SPEED display / overspeed blink thresholds ----
-// DEFAULT_MAX_SPEED_LIMIT is defined in config.h (also used by the EEPROM
-// load/save functions), so it is not redefined here.
-int maxSpeedLimit = DEFAULT_MAX_SPEED_LIMIT;
-#define OVERSPEED_BLINK_DURATION 10000UL
-#define BLINK_INTERVAL 300UL
-
-// State for the non-blocking overspeed blink, updated by displaySpeed() and
-// consumed every loop() iteration by updateOverspeedBlink(). Only the speed
-// NUMBER blinks - the OVERSPEED/YOUR SPEED headline drawn by Headline() is
-// never touched here.
-int currentSpeedValue = 0;
-int currentSpeedColor = WHITE;
-bool speedBlinkActive = false;      // true while the 5s blink window is running
-bool speedNumberVisible = true;     // current blink phase (drawn vs blanked)
-unsigned long speedBlinkStart = 0;      // millis() when blinking (re)started
-unsigned long speedBlinkLastToggle = 0; // millis() of the last visible/blank toggle
-
-// Y coordinate drawTimeCounter() draws the clock at (PANEL.drawStringX(61, 80, ...)).
-// drawTimeCounter() itself is off-limits to change, so this is kept as a named
-// constant here purely so the speed-number blank rectangle below can never reach
-// down into the timer's row.
-#define TIMER_DISPLAY_Y 80
-
-// Computes the exact same speed-number position displaySpeed() has always used
-// (x/y depend on digit count, unchanged), plus a width/height for just the area
-// the number occupies - derived from FONT64's own declared cell size (FONT64_WIDTH
-// / FONT64_HEIGHT), clipped so it never extends past the panel edge or down into
-// TIMER_DISPLAY_Y. Both drawSpeedNumber() and blankSpeedNumber() use this so the
-// "where is the speed number" calculation only exists in one place.
-void getSpeedNumberRect(int vehicleSpeed, int &x, int &y, int &w, int &h) {
-  int n = vehicleSpeed, digitCount = 0;
-  do {
-    n /= 10;
-    ++digitCount;
-  } while (n != 0);
-
-  n = vehicleSpeed;
-  char s[20];
-  sprintf (s, "%ld", n);
-  int first_digit = s[0] - '0';
-
-  x = 0; y = 20;
-  if (digitCount == 1) {
-    x = 45;
-  }
-  else if (digitCount == 2) {
-    x = 25;
-  }
-  else if (digitCount == 3) {
-    if (first_digit == 1) {
-      x = 15;
-    } else if (first_digit > 1) {
-      x = 5;
-    }
-  }
-
-  w = digitCount * FONT64_WIDTH;
-  if (x + w > 128) w = 128 - x;
-
-  h = FONT64_HEIGHT;
-  if (y + h > TIMER_DISPLAY_Y) h = TIMER_DISPLAY_Y - y;
-}
-
-// Draws just the speed number glyph (unchanged font/positioning/color logic
-// from the original displaySpeed()).
-void drawSpeedNumber(int vehicleSpeed, int color) {
-  PANEL.selectFont(&font29);
-
-  int x, y, w, h;
-  getSpeedNumberRect(vehicleSpeed, x, y, w, h);
-
-  char sp[10] = "";
-  sprintf(sp, "%d" , vehicleSpeed);
-
-  PANEL.setTextColor(color, BLACK);
-  PANEL.drawStringX(x, y, sp, color, 0);
-}
-
-// Blanks only the rectangle the speed number occupies - never the headline
-// above it, and never TIMER_DISPLAY_Y or below, so the bottom clock is
-// untouched by the overspeed blink.
-void blankSpeedNumber(int vehicleSpeed) {
-  int x, y, w, h;
-  getSpeedNumberRect(vehicleSpeed, x, y, w, h);
-  clearDisplay(x, y, x + w, y + h);
-}
-
-void displaySpeed(int vehicleSpeed, int colorCase) {
-  PANEL.clearScreen(true);
-  bool overspeed = vehicleSpeed > maxSpeedLimit;
-  bool shouldBlink = vehicleSpeed > maxSpeedLimit;
-
-  // Same color-case numbering as writeToDisplay()'s fontColour switch.
-  int color;
-  switch (colorCase) {
-    case 1: color = BLACK;   break;
-    case 2: color = BLUE;    break;
-    case 3: color = RED;     break;
-    case 4: color = GREEN;   break;
-    case 5: color = CYAN;    break;
-    case 6: color = MAGENTA; break;
-    case 7: color = YELLOW;  break;
-    case 8: color = WHITE;   break;
-    case 9: color = ORANGE;  break;
-    default: color = colorCase; break;
-  }
-
-  // A large red glyph (font32) lights a lot of red LEDs at once, which this
-  // panel chain's wiring can't fully power - it shows up as a red wash across
-  // the whole display. Lowering brightness only for red draws keeps the
-  // current draw (and the bleed) contained.
-  bool usesRed = overspeed || (color == RED);
-  PANEL.setBrightness(usesRed ? (MaxPanelBrightness / 2) : MaxPanelBrightness);
-
-  Headline(overspeed ? "OVERSPEED" : "YOUR SPEED", overspeed ? RED : WHITE);
-
-  // Remember the current speed/color so updateOverspeedBlink() (called from
-  // loop()) can redraw/blank the number without needing new parameters.
-  currentSpeedValue = vehicleSpeed;
-  currentSpeedColor = color;
-
-  if (shouldBlink) {
-    // Speed > 120: (re)start the fixed 5-second blink window. A new SPEED
-    // command received mid-blink restarts this timer from zero.
-    speedBlinkActive = true;
-    speedNumberVisible = true;
-    speedBlinkStart = millis();
-    speedBlinkLastToggle = speedBlinkStart;
-  }
-  else {
-    // Speed <= 120: no blink, ever. If a blink was in progress for a
-    // previous (higher) speed, this immediately cancels it.
-    speedBlinkActive = false;
-    speedNumberVisible = true;
-  }
-
-  drawSpeedNumber(vehicleSpeed, color);
-  PANEL.swapBuffers(true);
-}
-
-// Advances the non-blocking 5-second overspeed blink. Must be called every
-// loop() iteration; it is a no-op whenever no blink is active. Uses millis()
-// only - never delay() - so Ethernet/heartbeat/timer keep running normally
-// while a blink is in progress.
-void updateOverspeedBlink() {
-  if (!speedBlinkActive)
-    return;
-
-  unsigned long now = millis();
-
-  if (now - speedBlinkStart >= OVERSPEED_BLINK_DURATION) {
-    // 5 seconds elapsed - stop blinking and leave the number permanently visible.
-    speedBlinkActive = false;
-    if (!speedNumberVisible) {
-      speedNumberVisible = true;
-      drawSpeedNumber(currentSpeedValue, currentSpeedColor);
-      PANEL.swapBuffers(true);
-    }
-    return;
-  }
-
-  if (now - speedBlinkLastToggle >= BLINK_INTERVAL) {
-    speedBlinkLastToggle = now;
-    speedNumberVisible = !speedNumberVisible;
-
-    if (speedNumberVisible)
-      drawSpeedNumber(currentSpeedValue, currentSpeedColor);
-    else
-      blankSpeedNumber(currentSpeedValue);
-
-    PANEL.swapBuffers(true);
-  }
-}
-
-void checkHardReset() {
-  // lowSince must restart every time the pin goes HIGH again, otherwise a
-  // single brief LOW glitch (long after boot) looks like a full 10s hold
-  // and wipes the saved IP immediately. triggered stops the reset from
-  // firing on every loop for as long as the button stays held past 10s.
-  static unsigned long lowSince = 0;
-  static bool wasLow = false;
-  static bool triggered = false;
-
-  bool isLow = (digitalRead(HARDRST) == LOW);
-
-  if (isLow) {
-    if (!wasLow) {
-      lowSince = millis();
-      wasLow = true;
-      triggered = false;
-    }
-    else if (!triggered && millis() - lowSince > 10000) {
-      // Resets the MCU IP/port to defaults only. The PC Timer IP
-      // (EEPROM_TIMER_PC_IP_ADDR block) is intentionally left untouched.
-      EEPROM.write(EEPROM_IP_ADDR + 0, 192);
-      EEPROM.write(EEPROM_IP_ADDR + 1, 168);
-      EEPROM.write(EEPROM_IP_ADDR + 2, 0);
-      EEPROM.write(EEPROM_IP_ADDR + 3, 125);
-      EEPROM.write(EEPROM_PORT_ADDR, 255);
-      EEPROM.commit();
-      triggered = true;
-    }
-  }
-  else {
-    wasLow = false;
-    triggered = false;
-  }
-}
 String getMessageEthernet() {
   String str = "";
   size_t size;
@@ -769,11 +407,14 @@ String getMessageEthernet() {
 }
 
 int parseCommand(String str) {
+  if (str.startsWith("|")) {
+    parsePanelCommand(str);
+    return -1;
+  }
+
   if (str != "") {
     int commaIndex = str.indexOf(',');
-    int secondCommaIndex = str.indexOf(',', commaIndex + 1);
     String firstValue = str.substring(0, commaIndex);
-    String secondValue = str.substring(commaIndex + 1);
 
     if (firstValue == "SET") {
       int commaIndex1 = str.indexOf(',');
@@ -811,141 +452,10 @@ int parseCommand(String str) {
         Serial.println(newIP);
       }
     }
-    else if (firstValue == "TIMERIP") {
-      int commaIndex1 = str.indexOf(',');
-      int secondCommaIndex1 = str.indexOf(',', commaIndex1 + 1);
-      int thirdCommaIndex1 = str.indexOf(',', secondCommaIndex1 + 1);
-      int fourthCommaIndex1 = str.indexOf(',', thirdCommaIndex1 + 1);
-
-      String secondValue1 = str.substring(commaIndex1 + 1, secondCommaIndex1);
-      String thirdValue1 = str.substring(secondCommaIndex1 + 1, thirdCommaIndex1);
-      String fourthValue1 = str.substring(thirdCommaIndex1 + 1, fourthCommaIndex1);
-      // Fourth octet is the remainder of TIMERIP,a,b,c,d - no trailing comma required.
-      String fifthValue1  = str.substring(fourthCommaIndex1 + 1);
-
-      // Ethernet commands can arrive with a trailing CR/LF (e.g. telnet
-      // clients), which would otherwise fail isValidOctet() on the last
-      // octet. Trim CR/LF/whitespace off every octet before validating.
-      secondValue1.trim();
-      thirdValue1.trim();
-      fourthValue1.trim();
-      fifthValue1.trim();
-
-      if (!isValidOctet(secondValue1) || !isValidOctet(thirdValue1) ||
-          !isValidOctet(fourthValue1) || !isValidOctet(fifthValue1))
-      {
-        Serial.println("TIMERIP rejected: malformed IP.");
-      }
-      else
-      {
-        savePCTimerIP(secondValue1.toInt(), thirdValue1.toInt(),
-                      fourthValue1.toInt(), fifthValue1.toInt());
-
-        Serial.print("PC NTP IP updated: ");
-        Serial.print(secondValue1); Serial.print(".");
-        Serial.print(thirdValue1);  Serial.print(".");
-        Serial.print(fourthValue1); Serial.print(".");
-        Serial.println(fifthValue1);
-
-        // Apply the new NTP server immediately instead of waiting for the
-        // next boot. syncNTPTime() re-reads the IP just saved above via
-        // loadPCTimerIP().
-        if (syncNTPTime())
-        {
-          // syncNTPTime() already updated baseUnixTime/timeSynced and saved
-          // the new time to EEPROM on success. Only the running-timer epoch
-          // (timerStart) is this caller's responsibility, same as setup().
-          timerStart = millis();
-
-          Serial.println("Immediate NTP sync succeeded after TIMERIP update.");
-          client.print("TIMERIP,SYNCED");
-        }
-        else
-        {
-          // Sync failed - the new IP stays saved in EEPROM (already
-          // committed above by savePCTimerIP()), and any previously
-          // running valid time is left untouched: syncNTPTime() no longer
-          // clears timeSynced before it has an actual new result, so the
-          // display keeps running on the old baseUnixTime/timerStart.
-          Serial.println("TIMERIP saved, but immediate NTP sync failed. Previous time (if any) keeps running.");
-          client.print("TIMERIP,SAVED,SYNC_FAILED");
-        }
-      }
-    }
-    else if (firstValue == "SPEED") {
-      int commaIndex1 = str.indexOf(',');
-      int secondCommaIndex1 = str.indexOf(',', commaIndex1 + 1);
-      int thirdCommaIndex1 = str.indexOf(',', secondCommaIndex1 + 1);
-
-      String firstValue1 = str.substring(0, commaIndex1);
-      String secondValue1 = str.substring(commaIndex1 + 1, secondCommaIndex1);
-      String thirdValue1 = str.substring(secondCommaIndex1 + 1, thirdCommaIndex1);
-
-      int vehicle_speed = secondValue1.toInt();
-      int colorCase = thirdValue1.toInt();
-
-      displaySpeed(vehicle_speed, colorCase);
-
-      // Respond to the requesting connection specifically, not server.print()
-      // (which is an EthernetServer broadcast to every connected client).
-      client.print(vehicle_speed);
-      client.print(" ");
-      client.print(colorCase);
-    }
-    else if (firstValue == "MAXLIMIT") {
-      // MAXLIMIT,<value> - a single value, so the generic secondValue
-      // computed above (everything after the first comma) is exactly the
-      // value token; no extra comma-splitting is needed like SET/TIMERIP.
-      int newLimit;
-
-      if (!isValidMaxSpeedToken(secondValue, newLimit))
-      {
-        // Distinguish "not a plain number" from "number out of range"
-        // instead of relying on String::toInt()'s silent 0-on-garbage.
-        bool allDigits = secondValue.length() > 0;
-        for (unsigned int i = 0; i < secondValue.length(); i++) {
-          if (!isDigit(secondValue[i])) { allDigits = false; break; }
-        }
-
-        if (allDigits) {
-          client.print("ERROR,MAXLIMIT,RANGE");
-          Serial.println("MAXLIMIT rejected: value out of range.");
-        } else {
-          client.print("ERROR,MAXLIMIT,INVALID");
-          Serial.println("MAXLIMIT rejected: invalid value.");
-        }
-      }
-      else
-      {
-        maxSpeedLimit = newLimit;
-        saveMaxSpeedLimit(maxSpeedLimit);
-
-        client.print("MAXLIMIT,");
-        client.print(maxSpeedLimit);
-
-        Serial.print("Max speed limit updated via Ethernet: ");
-        Serial.println(maxSpeedLimit);
-      }
-    }
   }
   return -1;
 }
 
-
-void printAlive() {
-  delay(50);
-  //Date = String(day()) + ":" + String(month()) + ":" + String(year());
-  //Times = String(hour()) + ":" + String(minute()) + ":" + String(second());
-  AliveN = AliveN + ",";
-  AliveN = AliveN + "E";
-  AliveN = AliveN + "N";
-  AliveN = AliveN + "D";
-  AliveN = AliveN + "\0";
-
-  server.println(AliveN);
-  Serial.println(AliveN);
-  AliveN = "START,ALIVE,";
-}
 void HeartBeat()
 {
   digitalWrite(HeartBeatLed, HIGH);
@@ -955,111 +465,51 @@ void HeartBeat()
 }
 
 void setup() {
-  Serial.begin(115200);
-  EEPROM.begin(64);
+  Serial.begin(SERIAL_BAUDRATE);
+  EEPROM.begin(EEPROM_SIZE);
   pinMode(ETHERNET_RST_PIN, OUTPUT);
   digitalWrite(ETHERNET_RST_PIN, LOW);
   delay(5);
   digitalWrite(ETHERNET_RST_PIN, HIGH);
   delay(150);
+  for (int i = 0; i < EEPROM_SIZE; i++){
+    EEPROM.write(i, 0xFF);
+  }
+  EEPROM.commit();
+  Serial.println("Hard reset: EEPROM erased, rebooting.");
+  delay(100);
   Ethernet.init(ETHERNET_SS_PIN);
-  int savedMaxSpeed;
-
-if (loadMaxSpeedLimit(savedMaxSpeed))
-{
-    maxSpeedLimit = savedMaxSpeed;
-
-    Serial.print("Loaded Max Speed Limit from EEPROM: ");
-    Serial.println(maxSpeedLimit);
-}
-else
-{
-    maxSpeedLimit = DEFAULT_MAX_SPEED_LIMIT;
-
-    Serial.print("Using Default Max Speed Limit: ");
-    Serial.println(maxSpeedLimit);
-
-    saveMaxSpeedLimit(maxSpeedLimit);
-}
-  Serial.print("PORT:");
-  int port = SERVER_PORT;
-  if (EEPROM.read(EEPROM_PORT_ADDR) < 254) {
-    port = EEPROM.read(EEPROM_PORT_ADDR);
-  }
-  Serial.println(port);
-  if (EEPROM.read(EEPROM_IP_ADDR + 0) != 255 && EEPROM.read(EEPROM_IP_ADDR + 1) != 255 &&
-      EEPROM.read(EEPROM_IP_ADDR + 2) != 255 && EEPROM.read(EEPROM_IP_ADDR + 3) != 255) {
-    IPAddress SERVER_IP(EEPROM.read(EEPROM_IP_ADDR + 0), EEPROM.read(EEPROM_IP_ADDR + 1),
-                         EEPROM.read(EEPROM_IP_ADDR + 2), EEPROM.read(EEPROM_IP_ADDR + 3));
-    configureEthernet(SERVER_IP);
-  }
-  else {
-    IPAddress SERVER_IP(ip_array[0], ip_array[1], ip_array[2], ip_array[3]);
-    configureEthernet(SERVER_IP);
-  }
-
-  Serial.print("My IP:");
-  server.println(Ethernet.localIP());
-  Serial.println(Ethernet.localIP());
-
-  // Network has settled (configureEthernet() already waited 500ms after
-  // Ethernet.begin()) - attempt the one-and-only boot-time NTP sync.
-  // This is intentionally called here only, never from loop().
-  if (syncNTPTime())
-  {
-    timerStart = millis();
-    Serial.println("Timer initialized from PC NTP time.");
-  }
-  else
-  {
-    Serial.println("Boot NTP synchronization failed.");
-    unsigned long savedTime;
-    if (loadTimeFromEEPROM(savedTime))
-    {
-      // Last-known-time fallback only: this cannot know how long the MCU
-      // was powered off, so the restored time is stale by that amount.
-      baseUnixTime = savedTime;
-      timeSynced = true;
-      timerStart = millis();
-      Serial.print("Restored last known time from EEPROM. Unix time: ");
-      Serial.println(baseUnixTime);
-      Serial.println("Note: this time is stale by however long the device was powered off.");
-    }
-    else
-    {
-      Serial.println("No previously saved time in EEPROM - timer will run from device boot time");
-      timerStart = millis();
-    }
-  }
+  IPAddress SERVER_IP(ip_array[0], ip_array[1], ip_array[2], ip_array[3]);
+  configureEthernet(SERVER_IP);
   pinMode(HeartBeatLed, OUTPUT);
   pinMode(HARDRST, INPUT_PULLUP);
   PANEL.init();
   PANEL.setBrightness(MaxPanelBrightness);
-    // Boot splash - show the logo for 5 seconds, then clear.
-//  PANEL.drawRGBBitmap(0, 0, flag, 128, 96);
-  PANEL.swapBuffers(true);
-  delay(5000);
   PANEL.clearScreen(true);
 }
 
 void loop() {
 
     HeartBeat();
-
     String str = getMessageEthernet();
-
     if (str != "") {
         server.println(str);
-        parseCommand(str);
-        str = "";
+
+        // One TCP read can hold several commands, each ending in \r\n
+        // (or \n). Handle them one line at a time.
+        int start = 0;
+        while (start < (int)str.length()) {
+            int newline = str.indexOf('\n', start);
+            if (newline < 0)
+                newline = str.length();
+
+            String line = str.substring(start, newline);
+            line.trim();
+            if (line.length() > 0)
+                parseCommand(line);
+
+            start = newline + 1;
+        }
     }
-
-    // Non-blocking 5-second overspeed number blink (no-op unless active).
-    updateOverspeedBlink();
-
-    // Counter continuously run
-    drawTimeCounter();
-    PANEL.swapBuffers(true);
-
     checkHardReset();
 }
