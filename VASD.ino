@@ -106,9 +106,20 @@ const int FONT_COUNT = sizeof(FONT_TABLE) / sizeof(FONT_TABLE[0]);
 // How long HARDRST must stay at GND before the EEPROM is erased.
 #define HARD_RESET_HOLD_MS 3000UL
 
+// A received command line longer than this is dropped (the longest valid
+// |T| line is about 60 characters).
+#define RX_MAX_LINE 128
+
+// A command line ends at '\n'. One that arrives without it is handled once
+// nothing more has come in for this long.
+#define RX_IDLE_FLUSH_MS 100UL
+
+// The board reboots if loop() stalls for this long (RP2040 max is ~8.3 s).
+#define WATCHDOG_MS 8000
+
 void HeartBeat();
 void checkHardReset();
-String getMessageEthernet();
+void pollEthernet();
 int parseCommand(String str);
 bool isValidOctet(const String &s);
 void parsePanelCommand(const String &line);
@@ -171,14 +182,63 @@ bool textInkRows(DMD_Standard_Font* font, const char* text, int &top, int &botto
   return true;
 }
 
+// None of the fonts has a glyph for ' ' (they all start at '!'), so the
+// library alone would draw "SLOW DOWN" as "SLOWDOWN". Here a space is a gap
+// as wide as the font's 'n'.
+int spaceWidth(DMD_Standard_Font* font) {
+  int w = font->get_char_width('n');
+  return w > 0 ? w : font->get_height() / 4;
+}
+
+// Width of `text` in `font`, spaces included. Same sum as DMD::stringWidth():
+// each character's width plus interCharSpace between characters.
+int textWidth(DMD_Standard_Font* font, const char* text) {
+  int width = 0;
+  for (const char* p = text; *p; p++) {
+    int w = (*p == ' ') ? spaceWidth(font) : font->get_char_width(*p);
+    if (w > 0)
+      width += w + font->interCharSpace;
+  }
+  return width > 0 ? width - font->interCharSpace : 0;
+}
+
+// Draws `text` in the selected `font` one word at a time with the library,
+// and fills the gap for each space with the background colour - just as the
+// library fills the cell around each glyph - so it also covers whatever was
+// drawn there before.
+void drawTextWithSpaces(DMD_Standard_Font* font, int x, int y, const char* text, uint16_t color) {
+  char word[MAX_TEXT_LEN + 1];
+  const char* p = text;
+
+  while (*p) {
+    if (*p == ' ') {
+      int gap = spaceWidth(font) + font->interCharSpace;
+      PANEL.drawFilledBox(x, y, x + gap - 1, y + font->get_height() - 1, BLACK);
+      x += gap;
+      p++;
+      continue;
+    }
+
+    int len = 0;
+    while (p[len] && p[len] != ' ' && len < MAX_TEXT_LEN) {
+      word[len] = p[len];
+      len++;
+    }
+    word[len] = '\0';
+
+    PANEL.drawStringX(x, y, word, color, 0);
+    x += textWidth(font, word) + font->interCharSpace;
+    p += len;
+  }
+}
+
 // Picks the biggest font in which `text` fits the whole panel - its width
 // within PANEL.width() and its lit rows within PANEL.height() - and returns
 // it with those lit rows. Falls back to the smallest font if none fits.
 DMD_Standard_Font* autoFitFont(const char* text, int &inkTop, int &inkBottom) {
   for (int code = FONT_COUNT - 1; code >= 1; code--) {
     DMD_Standard_Font* font = FONT_TABLE[code];
-    PANEL.selectFont(font);
-    if (PANEL.stringWidth(text) > PANEL.width())
+    if (textWidth(font, text) > PANEL.width())
       continue;
 
     textInkRows(font, text, inkTop, inkBottom);
@@ -200,17 +260,16 @@ void drawPanelText(int x, int y, const char* text, uint16_t color, int fontCode)
   if (x == 0 && y == 0) {
     int inkTop, inkBottom;
     font = autoFitFont(text, inkTop, inkBottom);
-    PANEL.selectFont(font);
-    x = (PANEL.width() - (int)PANEL.stringWidth(text)) / 2;
+    x = (PANEL.width() - textWidth(font, text)) / 2;
     y = (PANEL.height() - (inkBottom - inkTop + 1)) / 2 - inkTop;
   }
   else {
     font = FONT_TABLE[fontCode];
-    PANEL.selectFont(font);
   }
 
+  PANEL.selectFont(font);
   PANEL.setTextColor(color, BLACK);
-  PANEL.drawStringX(x, y, text, color, 0);
+  drawTextWithSpaces(font, x, y, text, color);
   PANEL.swapBuffers(true);
 }
 
@@ -370,6 +429,45 @@ bool isValidOctet(const String &s)
     return v >= 0 && v <= 255;
 }
 
+// True if `ip` can be the board's own address on config.h's /24 subnet: not
+// 0.x.x.x, loopback (127), multicast/reserved (224 and up), and not the
+// subnet's network (.0) or broadcast (.255) address. The board would not be
+// reachable on any of these, and SET saves the IP across reboots, so only a
+// hard reset at the board could bring it back.
+bool isUsableIP(const IPAddress &ip)
+{
+  if (ip[0] == 0 || ip[0] == 127 || ip[0] >= 224)
+    return false;
+  if (ip[3] == 0 || ip[3] == 255)
+    return false;
+  return true;
+}
+
+bool sameIP(const IPAddress &a, const IPAddress &b)
+{
+  for (int i = 0; i < 4; i++)
+    if (a[i] != b[i])
+      return false;
+  return true;
+}
+
+// Saves `ip` as the IP to boot on. Skips the write when that IP is already
+// saved: on the RP2040 every EEPROM.commit() erases a flash sector, and a
+// host that keeps repeating the same SET would wear it out.
+void saveIP(const IPAddress &ip)
+{
+  bool saved = (EEPROM.read(EEPROM_IP_VALID_ADDR) == EEPROM_IP_VALID_MARK);
+  for (int i = 0; i < 4 && saved; i++)
+    saved = (EEPROM.read(EEPROM_IP_ADDR + i) == ip[i]);
+  if (saved)
+    return;
+
+  for (int i = 0; i < 4; i++)
+    EEPROM.write(EEPROM_IP_ADDR + i, ip[i]);
+  EEPROM.write(EEPROM_IP_VALID_ADDR, EEPROM_IP_VALID_MARK);
+  EEPROM.commit();
+}
+
 
 // Apply a static address using the same network settings at boot and after SET.
 void configureEthernet(IPAddress deviceIP)
@@ -388,22 +486,95 @@ void configureEthernet(IPAddress deviceIP)
   // Let the network settle before the server socket comes up.
   delay(500);
 
+  
+
   server.begin();
 
   Serial.print("Ethernet IP applied: ");
   Serial.println(Ethernet.localIP());
 }
 
-String getMessageEthernet() {
-  String str = "";
-  size_t size;
-  client = server.available();
-  while ((size = client.available()) > 0) {
-    char ch = client.read();
-    str = str + String(ch);
+// The IP the board comes up on: the one last saved by SET, or config.h's
+// ip_array if none was saved (new board, or EEPROM erased by a hard reset).
+IPAddress bootIP()
+{
+  if (EEPROM.read(EEPROM_IP_VALID_ADDR) == EEPROM_IP_VALID_MARK)
+  {
+    IPAddress saved(EEPROM.read(EEPROM_IP_ADDR + 0), EEPROM.read(EEPROM_IP_ADDR + 1),
+                    EEPROM.read(EEPROM_IP_ADDR + 2), EEPROM.read(EEPROM_IP_ADDR + 3));
+    if (isUsableIP(saved))
+    {
+      Serial.print("Using IP saved by SET: ");
+      Serial.println(saved);
+      return saved;
+    }
+    Serial.print("Saved IP is not usable, ignoring it: ");
+    Serial.println(saved);
   }
-  str = str + "\0";
-  return str;
+  else
+  {
+    Serial.println("No saved IP.");
+  }
+
+  Serial.println("Using default ip_array from config.h.");
+  return IPAddress(ip_array[0], ip_array[1], ip_array[2], ip_array[3]);
+}
+
+// The command line being received. It is kept across loop() calls, so a
+// command split over two TCP packets is handled once, as a whole.
+String rxLine;
+bool rxOverflow = false;
+unsigned long rxLastByteAt = 0;
+
+// Handles the received line and starts a new one.
+void handleLine()
+{
+  if (rxOverflow)
+  {
+    Serial.println("Command rejected: line too long.");
+  }
+  else
+  {
+    rxLine.trim();  // also drops the \r of \r\n
+    if (rxLine.length() > 0)
+    {
+#if ECHO_COMMANDS
+      if (client)
+        client.println(rxLine);
+#endif
+      parseCommand(rxLine);
+    }
+  }
+
+  rxLine = "";
+  rxOverflow = false;
+}
+
+// Reads whatever has arrived and handles every complete line. A line ends at
+// '\n' (the protocol sends \r\n); a line without one is handled once nothing
+// more has arrived for RX_IDLE_FLUSH_MS, so a sender that leaves out the
+// \r\n still works.
+void pollEthernet()
+{
+  EthernetClient sender = server.available();
+  if (sender)
+  {
+    client = sender;  // configureEthernet() closes it if a SET changes the IP
+    while (client.available() > 0)
+    {
+      char ch = client.read();
+      if (ch == '\n')
+        handleLine();
+      else if (rxLine.length() < RX_MAX_LINE)
+        rxLine += ch;
+      else
+        rxOverflow = true;
+    }
+    rxLastByteAt = millis();
+  }
+
+  if ((rxLine.length() > 0 || rxOverflow) && millis() - rxLastByteAt >= RX_IDLE_FLUSH_MS)
+    handleLine();
 }
 
 int parseCommand(String str) {
@@ -436,32 +607,44 @@ int parseCommand(String str) {
       }
       else
       {
-        EEPROM.write(EEPROM_IP_ADDR + 0, secondValue1.toInt());
-        EEPROM.write(EEPROM_IP_ADDR + 1, thirdValue1.toInt());
-        EEPROM.write(EEPROM_IP_ADDR + 2, fourthValue1.toInt());
-        EEPROM.write(EEPROM_IP_ADDR + 3, fifthValue1.toInt());
-        EEPROM.commit();
-
         IPAddress newIP(secondValue1.toInt(), thirdValue1.toInt(),
                         fourthValue1.toInt(), fifthValue1.toInt());
-        configureEthernet(newIP);
 
-        // SET only changes the MCU's own IP. It no longer touches the timer -
-        // time still comes from NTP (see syncNTPTime()) and is synced once at boot.
-        Serial.print("MCU IP updated: ");
-        Serial.println(newIP);
+        if (!isUsableIP(newIP))
+        {
+          Serial.print("SET rejected: not a usable host address: ");
+          Serial.println(newIP);
+        }
+        else
+        {
+          saveIP(newIP);
+
+          // Restarting the W5500 drops every open connection, so only do it
+          // when the address really changes.
+          if (!sameIP(newIP, Ethernet.localIP()))
+            configureEthernet(newIP);
+
+          Serial.print("MCU IP updated: ");
+          Serial.println(newIP);
+        }
       }
     }
   }
   return -1;
 }
 
+// Blinks the heartbeat LED (50 ms on, 50 ms off) without holding up loop().
 void HeartBeat()
 {
-  digitalWrite(HeartBeatLed, HIGH);
-  delay(50);
-  digitalWrite(HeartBeatLed, LOW);
-  delay(50);
+  static unsigned long lastToggle = 0;
+  static bool ledOn = false;
+
+  if (millis() - lastToggle >= 50)
+  {
+    lastToggle = millis();
+    ledOn = !ledOn;
+    digitalWrite(HeartBeatLed, ledOn ? HIGH : LOW);
+  }
 }
 
 void setup() {
@@ -472,15 +655,8 @@ void setup() {
   delay(5);
   digitalWrite(ETHERNET_RST_PIN, HIGH);
   delay(150);
-  for (int i = 0; i < EEPROM_SIZE; i++){
-    EEPROM.write(i, 0xFF);
-  }
-  EEPROM.commit();
-  Serial.println("Hard reset: EEPROM erased, rebooting.");
-  delay(100);
   Ethernet.init(ETHERNET_SS_PIN);
-  IPAddress SERVER_IP(ip_array[0], ip_array[1], ip_array[2], ip_array[3]);
-  configureEthernet(SERVER_IP);
+  configureEthernet(bootIP());
   pinMode(HeartBeatLed, OUTPUT);
   pinMode(HARDRST, INPUT_PULLUP);
   PANEL.init();
@@ -489,27 +665,7 @@ void setup() {
 }
 
 void loop() {
-
-    HeartBeat();
-    String str = getMessageEthernet();
-    if (str != "") {
-        server.println(str);
-
-        // One TCP read can hold several commands, each ending in \r\n
-        // (or \n). Handle them one line at a time.
-        int start = 0;
-        while (start < (int)str.length()) {
-            int newline = str.indexOf('\n', start);
-            if (newline < 0)
-                newline = str.length();
-
-            String line = str.substring(start, newline);
-            line.trim();
-            if (line.length() > 0)
-                parseCommand(line);
-
-            start = newline + 1;
-        }
-    }
-    checkHardReset();
+  HeartBeat();
+  pollEthernet();
+  checkHardReset();
 }
