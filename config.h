@@ -85,19 +85,56 @@ const int dns_array[4] = {192, 168, 98, 1};
  */
 #define ECHO_COMMANDS 0
 
+/*
+ * SPEED MODE
+ * A |T| in auto mode (x-y = 0-0) whose text is only digits (0-999) is shown
+ * as a vehicle speed: the number in the top SPEED_AREA_HEIGHT rows and a
+ * status line in the rows below it.
+ *   speed <= max limit : number in the |T| command's own <color>,
+ *                        UNDER_SPEED_TEXT in the UNDERSPEED line colour
+ *   speed >  max limit : number and OVER_SPEED_TEXT in the over colour,
+ *                        both blinking OVERSPEED_BLINKS times
+ * The |T| command's <font> is not used for a speed.
+ * MAXLIMIT, SPEEDCOLOR and SPEEDFONT change the limit, colours and fonts over
+ * TCP and save them in EEPROM; the values here are the defaults.
+ */
+#define DEFAULT_MAX_SPEED_LIMIT    100     // 1-999
+#define SPEED_AREA_HEIGHT          80      // rows 0-79: number, 80-95: status line
+#define UNDER_SPEED_TEXT           "UNDERSPEED"
+#define OVER_SPEED_TEXT            "OVERSPEED"
+#define DEFAULT_UNDER_LINE_COLOR   7       // UNDERSPEED line; colour codes as in |T|: 7 = white
+#define DEFAULT_OVER_SPEED_COLOR   1       // overspeed number + line; 1 = red
+#define DEFAULT_SPEED_NUMBER_FONT  0       // 0 = biggest that fits, 1-34 = that font
+#define DEFAULT_SPEED_LINE_FONT    7       // 1-7 fit the 16-row line (7 = 20px)
+#define OVERSPEED_BLINK_MS         500     // 500 ms off + 500 ms on = one blink
+#define OVERSPEED_BLINKS           10
+
 
 /*
-   EEPROM - only the MCU IP is stored:
-     bytes 0-3  IP octets written by the SET command
-     byte  4    EEPROM_IP_VALID_MARK once SET has saved an IP
-   At boot the saved IP is used if the marker is there, otherwise ip_array.
-   A hard reset erases all EEPROM_SIZE bytes, so the board comes back on
-   ip_array.
+   EEPROM (EEPROM_SIZE bytes):
+     bytes 0-3    MCU IP octets written by SET
+     byte  4      EEPROM_IP_VALID_MARK once SET has saved an IP
+     bytes 40-43  max speed limit (int) written by MAXLIMIT
+     byte  44     EEPROM_MAX_SPEED_VALID_MARK once a limit is saved
+     bytes 48-51  UNDERSPEED line colour, over colour, number font, line font
+                  (SPEEDCOLOR / SPEEDFONT)
+     byte  52     EEPROM_SPEED_STYLE_VALID_MARK once they are saved
+   At boot each value is used only if its marker is there and the value is
+   valid. Otherwise the default from this file is used, and the default max
+   limit is saved. Bytes 40-44 are where the older firmware kept its limit,
+   so a limit saved by it carries over. A hard reset erases all EEPROM_SIZE
+   bytes, so everything goes back to these defaults.
 */
 #define EEPROM_SIZE                    64
 #define EEPROM_IP_ADDR                 0
 #define EEPROM_IP_VALID_ADDR           4
 #define EEPROM_IP_VALID_MARK           0xA5
+#define EEPROM_MAX_SPEED_ADDR          40
+#define EEPROM_MAX_SPEED_VALID_ADDR    44
+#define EEPROM_MAX_SPEED_VALID_MARK    0xA5
+#define EEPROM_SPEED_STYLE_ADDR        48
+#define EEPROM_SPEED_STYLE_VALID_ADDR  52
+#define EEPROM_SPEED_STYLE_VALID_MARK  0x5C
 
 /*
    SERIAL CONFIGS

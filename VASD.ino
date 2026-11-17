@@ -117,12 +117,40 @@ const int FONT_COUNT = sizeof(FONT_TABLE) / sizeof(FONT_TABLE[0]);
 // The board reboots if loop() stalls for this long (RP2040 max is ~8.3 s).
 #define WATCHDOG_MS 8000
 
+// Speed mode types (see SPEED MODE below). They are defined up here because
+// the Arduino build puts a prototype of every function above the first
+// function in this file, and prototypes taking these types need them.
+
+// Colours (colour codes 1-7) and fonts (FONT_TABLE codes) of speed mode.
+struct SpeedStyle {
+  uint8_t underLineColor;   // UNDERSPEED line (the number uses the |T| <color>)
+  uint8_t overColor;        // overspeed number and OVERSPEED line
+  uint8_t numberFont;   // 0 = biggest font that fits
+  uint8_t lineFont;
+};
+
+// Where and how one speed is drawn. Worked out once per speed, so the blink
+// and the erase draw exactly the same pixels even if the limit, colours or
+// fonts change in between.
+struct SpeedFrame {
+  char number[4];
+  DMD_Standard_Font* numberFont;
+  int numberX, numberY;
+  const char* line;
+  DMD_Standard_Font* lineFont;
+  int lineX, lineY;
+  uint16_t numberColor;
+  uint16_t lineColor;
+  bool over;
+};
+
 void HeartBeat();
 void checkHardReset();
 void pollEthernet();
 int parseCommand(String str);
 bool isValidOctet(const String &s);
 void parsePanelCommand(const String &line);
+void updateSpeedBlink();
 
 // <color> codes of the |T| command. Unknown codes fall back to WHITE so the
 // text is always visible.
@@ -137,6 +165,14 @@ uint16_t colorFromCode(int code) {
     case 7: return WHITE;
     default: return WHITE;
   }
+}
+
+// A large red glyph lights a lot of red LEDs at once, which this panel
+// chain's wiring can't fully power - it shows up as a red wash across the
+// whole display. Lowering brightness only for red draws keeps the current
+// draw (and the bleed) contained.
+void setBrightnessFor(uint16_t color) {
+  PANEL.setBrightness(color == RED ? (MaxPanelBrightness / 2) : MaxPanelBrightness);
 }
 
 // Finds the first and last pixel rows that are actually lit when `text` is
@@ -232,17 +268,18 @@ void drawTextWithSpaces(DMD_Standard_Font* font, int x, int y, const char* text,
   }
 }
 
-// Picks the biggest font in which `text` fits the whole panel - its width
-// within PANEL.width() and its lit rows within PANEL.height() - and returns
-// it with those lit rows. Falls back to the smallest font if none fits.
-DMD_Standard_Font* autoFitFont(const char* text, int &inkTop, int &inkBottom) {
+// Picks the biggest font in which `text` fits an area as wide as the panel
+// and `areaHeight` rows tall - its width within PANEL.width() and its lit
+// rows within areaHeight - and returns it with those lit rows. Falls back to
+// the smallest font if none fits.
+DMD_Standard_Font* autoFitFont(const char* text, int areaHeight, int &inkTop, int &inkBottom) {
   for (int code = FONT_COUNT - 1; code >= 1; code--) {
     DMD_Standard_Font* font = FONT_TABLE[code];
     if (textWidth(font, text) > PANEL.width())
       continue;
 
     textInkRows(font, text, inkTop, inkBottom);
-    if (inkBottom - inkTop + 1 <= PANEL.height())
+    if (inkBottom - inkTop + 1 <= areaHeight)
       return font;
   }
 
@@ -259,7 +296,7 @@ void drawPanelText(int x, int y, const char* text, uint16_t color, int fontCode)
 
   if (x == 0 && y == 0) {
     int inkTop, inkBottom;
-    font = autoFitFont(text, inkTop, inkBottom);
+    font = autoFitFont(text, PANEL.height(), inkTop, inkBottom);
     x = (PANEL.width() - textWidth(font, text)) / 2;
     y = (PANEL.height() - (inkBottom - inkTop + 1)) / 2 - inkTop;
   }
@@ -294,6 +331,256 @@ bool parsePosition(const String &s, int &x, int &y) {
   return x < PANEL.width() && y < PANEL.height();
 }
 
+// Parses `s` as a plain decimal number of 1-3 digits in [minValue, maxValue].
+// Anything else is rejected, since String::toInt() silently turns garbage
+// into 0.
+bool parseNumber(const String &s, int minValue, int maxValue, int &value) {
+  if (s.length() == 0 || s.length() > 3)
+    return false;
+
+  for (unsigned int i = 0; i < s.length(); i++)
+    if (!isDigit(s[i])) return false;
+
+  value = s.toInt();
+  return value >= minValue && value <= maxValue;
+}
+
+/*--------------------------------------------------------------------------
+  SPEED MODE (see config.h)
+  |T|0-0|<0-999>|... shows a vehicle speed: the number in the top
+  SPEED_AREA_HEIGHT rows, UNDER_SPEED_TEXT / OVER_SPEED_TEXT in the rows
+  below. Above maxSpeedLimit both are drawn in the over colour and blink.
+--------------------------------------------------------------------------*/
+
+static_assert(DEFAULT_MAX_SPEED_LIMIT >= 1 && DEFAULT_MAX_SPEED_LIMIT <= 999,
+              "DEFAULT_MAX_SPEED_LIMIT must be 1-999");
+static_assert(DEFAULT_UNDER_LINE_COLOR >= 1 && DEFAULT_UNDER_LINE_COLOR <= 7 &&
+              DEFAULT_OVER_SPEED_COLOR >= 1 && DEFAULT_OVER_SPEED_COLOR <= 7,
+              "speed colours must be colour codes 1-7");
+static_assert(DEFAULT_SPEED_NUMBER_FONT >= 0 && DEFAULT_SPEED_NUMBER_FONT < FONT_COUNT &&
+              DEFAULT_SPEED_LINE_FONT >= 1 && DEFAULT_SPEED_LINE_FONT < FONT_COUNT,
+              "speed fonts must be font codes (number 0-34, line 1-34)");
+
+int maxSpeedLimit = DEFAULT_MAX_SPEED_LIMIT;
+
+SpeedStyle speedStyle = {
+  DEFAULT_UNDER_LINE_COLOR, DEFAULT_OVER_SPEED_COLOR,
+  DEFAULT_SPEED_NUMBER_FONT, DEFAULT_SPEED_LINE_FONT
+};
+
+// True if both status texts fit the line below the speed area in
+// FONT_TABLE[code]: their width within the panel and their lit rows within
+// PANEL.height() - SPEED_AREA_HEIGHT.
+bool lineFontFits(int code) {
+  if (code < 1 || code >= FONT_COUNT)
+    return false;
+
+  const char* texts[] = { UNDER_SPEED_TEXT, OVER_SPEED_TEXT };
+  for (const char* text : texts) {
+    int top, bottom;
+    textInkRows(FONT_TABLE[code], text, top, bottom);
+    if (textWidth(FONT_TABLE[code], text) > PANEL.width() ||
+        bottom - top + 1 > PANEL.height() - SPEED_AREA_HEIGHT)
+      return false;
+  }
+  return true;
+}
+
+bool isValidSpeedStyle(const SpeedStyle &style) {
+  return style.underLineColor >= 1 && style.underLineColor <= 7 &&
+         style.overColor >= 1 && style.overColor <= 7 &&
+         style.numberFont < FONT_COUNT &&
+         lineFontFits(style.lineFont);
+}
+
+// The max speed limit saved by MAXLIMIT, if EEPROM holds a valid one.
+bool loadMaxSpeedLimit(int &limit) {
+  if (EEPROM.read(EEPROM_MAX_SPEED_VALID_ADDR) != EEPROM_MAX_SPEED_VALID_MARK)
+    return false;
+
+  EEPROM.get(EEPROM_MAX_SPEED_ADDR, limit);
+  return limit >= 1 && limit <= 999;
+}
+
+// Saves `limit`. Skips the write when it is already saved: on the RP2040
+// every EEPROM.commit() erases a flash sector.
+void saveMaxSpeedLimit(int limit) {
+  int saved;
+  if (loadMaxSpeedLimit(saved) && saved == limit)
+    return;
+
+  EEPROM.put(EEPROM_MAX_SPEED_ADDR, limit);
+  EEPROM.write(EEPROM_MAX_SPEED_VALID_ADDR, EEPROM_MAX_SPEED_VALID_MARK);
+  EEPROM.commit();
+}
+
+// The colours/fonts saved by SPEEDCOLOR / SPEEDFONT, if EEPROM holds valid ones.
+bool loadSpeedStyle(SpeedStyle &style) {
+  if (EEPROM.read(EEPROM_SPEED_STYLE_VALID_ADDR) != EEPROM_SPEED_STYLE_VALID_MARK)
+    return false;
+
+  EEPROM.get(EEPROM_SPEED_STYLE_ADDR, style);
+  return isValidSpeedStyle(style);
+}
+
+// Saves `style`, skipping the write when it is already saved.
+void saveSpeedStyle(const SpeedStyle &style) {
+  SpeedStyle saved;
+  if (loadSpeedStyle(saved) && memcmp(&saved, &style, sizeof(style)) == 0)
+    return;
+
+  EEPROM.put(EEPROM_SPEED_STYLE_ADDR, style);
+  EEPROM.write(EEPROM_SPEED_STYLE_VALID_ADDR, EEPROM_SPEED_STYLE_VALID_MARK);
+  EEPROM.commit();
+}
+
+// At boot: the saved limit, or DEFAULT_MAX_SPEED_LIMIT (which is then saved);
+// the saved colours/fonts, or config.h's defaults.
+void loadSpeedSettings() {
+  int limit;
+  if (loadMaxSpeedLimit(limit)) {
+    maxSpeedLimit = limit;
+    Serial.print("Max speed limit from EEPROM: ");
+  }
+  else {
+    maxSpeedLimit = DEFAULT_MAX_SPEED_LIMIT;
+    saveMaxSpeedLimit(maxSpeedLimit);
+    Serial.print("No saved max speed limit, saved the default: ");
+  }
+  Serial.println(maxSpeedLimit);
+
+  SpeedStyle saved;
+  if (loadSpeedStyle(saved)) {
+    speedStyle = saved;
+    Serial.println("Speed colours/fonts from EEPROM.");
+  }
+  else {
+    Serial.println("Speed colours/fonts: config.h defaults.");
+    if (!lineFontFits(speedStyle.lineFont))
+      Serial.println("Warning: the status line does not fit DEFAULT_SPEED_LINE_FONT.");
+  }
+}
+
+SpeedFrame shownSpeed;       // the speed on the panel, if speedOnScreen
+bool speedOnScreen = false;
+
+bool blinkActive = false;
+bool blinkVisible = true;
+int blinksDone = 0;
+unsigned long blinkLastToggle = 0;
+
+// `commandColor` is the |T| command's <color>: the number's colour while the
+// speed is within the limit. Above it, number and line take the over colour.
+void buildSpeedFrame(int speed, uint16_t commandColor, SpeedFrame &f) {
+  f.over = speed > maxSpeedLimit;
+  snprintf(f.number, sizeof(f.number), "%d", speed);
+  if (f.over) {
+    f.numberColor = colorFromCode(speedStyle.overColor);
+    f.lineColor = f.numberColor;
+  }
+  else {
+    f.numberColor = commandColor;
+    f.lineColor = colorFromCode(speedStyle.underLineColor);
+  }
+  f.line = f.over ? OVER_SPEED_TEXT : UNDER_SPEED_TEXT;
+
+  // The number: SPEEDFONT's number font if the number fits the speed area in
+  // it, otherwise the biggest font that does. Centred in the speed area.
+  int inkTop, inkBottom;
+  DMD_Standard_Font* font = nullptr;
+  if (speedStyle.numberFont >= 1) {
+    font = FONT_TABLE[speedStyle.numberFont];
+    textInkRows(font, f.number, inkTop, inkBottom);
+    if (textWidth(font, f.number) > PANEL.width() ||
+        inkBottom - inkTop + 1 > SPEED_AREA_HEIGHT)
+      font = nullptr;
+  }
+  if (font == nullptr)
+    font = autoFitFont(f.number, SPEED_AREA_HEIGHT, inkTop, inkBottom);
+
+  f.numberFont = font;
+  f.numberX = (PANEL.width() - textWidth(font, f.number)) / 2;
+  f.numberY = (SPEED_AREA_HEIGHT - (inkBottom - inkTop + 1)) / 2 - inkTop;
+
+  // The status line, centred in the rows below the speed area.
+  f.lineFont = FONT_TABLE[speedStyle.lineFont];
+  textInkRows(f.lineFont, f.line, inkTop, inkBottom);
+  f.lineX = (PANEL.width() - textWidth(f.lineFont, f.line)) / 2;
+  f.lineY = SPEED_AREA_HEIGHT +
+            (PANEL.height() - SPEED_AREA_HEIGHT - (inkBottom - inkTop + 1)) / 2 - inkTop;
+}
+
+// Draws the speed, or erases it (visible = false draws it in BLACK).
+// The number goes first: its font cell reaches down into the line rows and
+// is filled with the background, so drawing the line first would wipe it.
+void drawSpeedFrame(const SpeedFrame &f, bool visible) {
+  uint16_t numberColor = visible ? f.numberColor : BLACK;
+  uint16_t lineColor = visible ? f.lineColor : BLACK;
+
+  PANEL.setTextColor(numberColor, BLACK);
+  PANEL.selectFont(f.numberFont);
+  drawTextWithSpaces(f.numberFont, f.numberX, f.numberY, f.number, numberColor);
+
+  PANEL.setTextColor(lineColor, BLACK);
+  PANEL.selectFont(f.lineFont);
+  drawTextWithSpaces(f.lineFont, f.lineX, f.lineY, f.line, lineColor);
+  PANEL.swapBuffers(true);
+}
+
+// |T|0-0|<speed>|<color>|: clears the panel, draws number and status line
+// and, for an overspeed, starts the blink (a new speed always restarts it).
+void showSpeed(int speed, uint16_t commandColor) {
+  blinkActive = false;
+  buildSpeedFrame(speed, commandColor, shownSpeed);
+
+  PANEL.clearScreen(true);
+  // The big number decides: the red-brightness limit is about large red glyphs.
+  setBrightnessFor(shownSpeed.numberColor);
+  drawSpeedFrame(shownSpeed, true);
+  speedOnScreen = true;
+
+  if (shownSpeed.over) {
+    blinkActive = true;
+    blinkVisible = true;
+    blinksDone = 0;
+    blinkLastToggle = millis();
+  }
+}
+
+// |C|0-0|<speed>|: removes the speed on the panel, number and status line.
+void eraseSpeed() {
+  blinkActive = false;
+  if (speedOnScreen)
+    drawSpeedFrame(shownSpeed, false);
+  speedOnScreen = false;
+}
+
+// Ends a blink early because another command is about to change the panel,
+// leaving the speed shown.
+void stopSpeedBlink() {
+  if (!blinkActive)
+    return;
+
+  blinkActive = false;
+  if (!blinkVisible)
+    drawSpeedFrame(shownSpeed, true);
+}
+
+// Runs the overspeed blink from loop(): OVERSPEED_BLINK_MS off, then
+// OVERSPEED_BLINK_MS on, is one blink. After OVERSPEED_BLINKS the speed stays
+// on. No delay(), so commands keep being handled during the blink.
+void updateSpeedBlink() {
+  if (!blinkActive || millis() - blinkLastToggle < OVERSPEED_BLINK_MS)
+    return;
+
+  blinkLastToggle = millis();
+  blinkVisible = !blinkVisible;
+  drawSpeedFrame(shownSpeed, blinkVisible);
+
+  if (blinkVisible && ++blinksDone >= OVERSPEED_BLINKS)
+    blinkActive = false;
+}
+
 // Handles the commands from the VASD protocol PDF:
 //   |T|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   draw text
 //   |C|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   erase that text
@@ -301,6 +588,9 @@ bool parsePosition(const String &s, int &x, int &y) {
 // x-y = 0-0 is auto mode: the text is drawn as big as the panel allows,
 // centred, and <font> is ignored. A |T| in auto mode clears the panel first;
 // a |T| at any other position is drawn on top of what is already shown.
+// In auto mode a <text> of only digits is a speed (see SPEED MODE above):
+// <color> is the number's colour while the speed is within the limit, and
+// <font> is not used.
 // <effect> and <reserve> are accepted but not used.
 void parsePanelCommand(const String &line) {
   const int MAX_FIELDS = 7;
@@ -330,6 +620,8 @@ void parsePanelCommand(const String &line) {
   }
 
   if (cmd == "C" && text == "CLEAR") {
+    blinkActive = false;
+    speedOnScreen = false;
     PANEL.clearScreen(true);
     PANEL.swapBuffers(true);
     return;
@@ -347,11 +639,23 @@ void parsePanelCommand(const String &line) {
   }
 
   bool autoMode = (x == 0 && y == 0);
+
+  int speed;
+  if (autoMode && parseNumber(text, 0, 999, speed)) {
+    if (cmd == "T")
+      showSpeed(speed, colorFromCode(field[3].toInt()));
+    else
+      eraseSpeed();
+    return;
+  }
+
   int fontCode = field[4].toInt();
   if (!autoMode && (fontCode < 1 || fontCode >= FONT_COUNT)) {
     Serial.println("Panel command rejected: bad font code.");
     return;
   }
+
+  stopSpeedBlink();
 
   char buf[MAX_TEXT_LEN + 1];
   text.toCharArray(buf, sizeof(buf));
@@ -359,15 +663,12 @@ void parsePanelCommand(const String &line) {
   if (cmd == "T") {
     uint16_t color = colorFromCode(field[3].toInt());
 
-    if (autoMode)
+    if (autoMode) {
       PANEL.clearScreen(true);
+      speedOnScreen = false;
+    }
 
-    // A large red glyph lights a lot of red LEDs at once, which this panel
-    // chain's wiring can't fully power - it shows up as a red wash across
-    // the whole display. Lowering brightness only for red draws keeps the
-    // current draw (and the bleed) contained.
-    PANEL.setBrightness(color == RED ? (MaxPanelBrightness / 2) : MaxPanelBrightness);
-
+    setBrightnessFor(color);
     drawPanelText(x, y, buf, color, fontCode);
   }
   else {
@@ -577,6 +878,21 @@ void pollEthernet()
     handleLine();
 }
 
+// Splits "<COMMAND>,<a>,<b>" into its two values, trimmed. A third value
+// ends up inside `b`, which then fails parseNumber().
+bool twoValues(const String &str, String &a, String &b) {
+  int first = str.indexOf(',');
+  int second = str.indexOf(',', first + 1);
+  if (first < 0 || second < 0)
+    return false;
+
+  a = str.substring(first + 1, second);
+  b = str.substring(second + 1);
+  a.trim();
+  b.trim();
+  return true;
+}
+
 int parseCommand(String str) {
   if (str.startsWith("|")) {
     parsePanelCommand(str);
@@ -629,6 +945,63 @@ int parseCommand(String str) {
         }
       }
     }
+    else if (firstValue == "MAXLIMIT") {
+      // MAXLIMIT,<1-999>. Takes effect from the next speed shown.
+      String value = str.substring(commaIndex + 1);
+      value.trim();
+
+      int limit;
+      if (commaIndex < 0 || !parseNumber(value, 1, 999, limit)) {
+        Serial.println("MAXLIMIT rejected: use MAXLIMIT,<1-999>.");
+      }
+      else {
+        maxSpeedLimit = limit;
+        saveMaxSpeedLimit(limit);
+        Serial.print("Max speed limit set: ");
+        Serial.println(limit);
+      }
+    }
+    else if (firstValue == "SPEEDCOLOR") {
+      // SPEEDCOLOR,<UNDERSPEED line colour 1-7>,<overspeed colour 1-7>.
+      // (Within the limit the number uses the |T| command's <color>.)
+      // Takes effect from the next speed shown.
+      String a, b;
+      int underLine, over;
+      if (!twoValues(str, a, b) || !parseNumber(a, 1, 7, underLine) || !parseNumber(b, 1, 7, over)) {
+        Serial.println("SPEEDCOLOR rejected: use SPEEDCOLOR,<underspeed line 1-7>,<overspeed 1-7>.");
+      }
+      else {
+        speedStyle.underLineColor = underLine;
+        speedStyle.overColor = over;
+        saveSpeedStyle(speedStyle);
+        Serial.print("Speed colours set: underspeed line ");
+        Serial.print(underLine);
+        Serial.print(", overspeed ");
+        Serial.println(over);
+      }
+    }
+    else if (firstValue == "SPEEDFONT") {
+      // SPEEDFONT,<number font 0-34, 0 = biggest that fits>,<line font>.
+      // Takes effect from the next speed shown.
+      String a, b;
+      int numberFont, lineFont;
+      if (!twoValues(str, a, b) || !parseNumber(a, 0, FONT_COUNT - 1, numberFont) ||
+          !parseNumber(b, 1, FONT_COUNT - 1, lineFont)) {
+        Serial.println("SPEEDFONT rejected: use SPEEDFONT,<number 0-34>,<line font>.");
+      }
+      else if (!lineFontFits(lineFont)) {
+        Serial.println("SPEEDFONT rejected: the status line does not fit in that line font.");
+      }
+      else {
+        speedStyle.numberFont = numberFont;
+        speedStyle.lineFont = lineFont;
+        saveSpeedStyle(speedStyle);
+        Serial.print("Speed fonts set: number ");
+        Serial.print(numberFont);
+        Serial.print(", line ");
+        Serial.println(lineFont);
+      }
+    }
   }
   return -1;
 }
@@ -662,10 +1035,12 @@ void setup() {
   PANEL.init();
   PANEL.setBrightness(MaxPanelBrightness);
   PANEL.clearScreen(true);
+  loadSpeedSettings();
 }
 
 void loop() {
   HeartBeat();
   pollEthernet();
+  updateSpeedBlink();
   checkHardReset();
 }
