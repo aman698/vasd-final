@@ -709,8 +709,7 @@ static_assert(CLOCK_COLOR >= 1 && CLOCK_COLOR <= 7, "CLOCK_COLOR must be a colou
 #define NTP_LOCAL_PORT    2390
 #define NTP_PACKET_SIZE   48
 #define NTP_TIMEOUT_MS    2000UL    // how long to wait for the PC's answer
-#define NTP_BOOT_TRIES    2
-#define LINK_WAIT_MS      5000UL    // at power-on, how long to wait for the network cable link
+#define BOOT_RETRY_GAP_MS 1000UL    // at power-on, the pause between two asks
 #define NTP_TO_UNIX       2208988800UL   // seconds from 1900 (NTP) to 1970 (Unix)
 #define MIN_UNIX_TIME     1704067200UL   // 2024-01-01: an earlier answer is not a real time
 
@@ -876,25 +875,32 @@ bool syncTimeFromPC() {
   return synced;
 }
 
-// At power-on: once the network cable link is up (waiting up to
-// LINK_WAIT_MS), asks the time PC for the time, up to NTP_BOOT_TRIES times.
-// The counter keeps ticking meanwhile, and goes on if the PC does not answer.
+// Waits `ms`, keeping the clock, the heartbeat LED and the hard reset going.
+void bootIdle(unsigned long ms) {
+  unsigned long start = millis();
+  while (millis() - start < ms) {
+    HeartBeat();
+    updateClock();
+    checkHardReset();
+    delay(10);
+  }
+}
+
+// At power-on, before the board listens for commands (that needs the
+// Ethernet library's only socket, see configureEthernet()): asks the time
+// PC for the time again and again until it answers, for up to
+// TIME_SYNC_WINDOW_S. One quick ask is not enough: after power-on the cable
+// link, and the PC's end of it (the PC's network adapter goes down and up
+// with the board), take some seconds to carry traffic. The counter ticks
+// meanwhile, and goes on from power-on if the PC never answers.
 void bootTimeSync() {
   unsigned long start = millis();
-  while (Ethernet.linkStatus() == LinkOFF && millis() - start < LINK_WAIT_MS) {
-    updateClock();
-    delay(50);
-  }
-
-  if (Ethernet.linkStatus() == LinkOFF) {
-    Serial.println("No network link: the clock counts from power-on.");
-    return;
-  }
-
-  for (int i = 0; i < NTP_BOOT_TRIES; i++)
-    if (syncTimeFromPC())
+  while (millis() - start < TIME_SYNC_WINDOW_S * 1000UL) {
+    if (Ethernet.linkStatus() != LinkOFF && syncTimeFromPC())
       return;
-  Serial.println("The clock counts from power-on.");
+    bootIdle(BOOT_RETRY_GAP_MS);
+  }
+  Serial.println("The time PC did not answer: the clock counts from power-on.");
 }
 
 // Handles the commands from the VASD protocol PDF:

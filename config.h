@@ -122,7 +122,8 @@ const int dns_array[4] = {192, 168, 98, 1};
  * never stops. At power-on the board asks the PC set by TIMERIP,a,b,c,d (or
  * default_time_pc_ip_array until one is set) for the time over NTP (UDP
  * port 123); if the PC answers, the clock runs from the PC's time instead.
- * It asks only then, and again at a TIMERIP.
+ * It keeps asking until the PC answers, for up to TIME_SYNC_WINDOW_S, and
+ * takes commands only after that. It asks only then, and again at a TIMERIP.
  * The PC must run the Windows Time NTP server, with UDP 123 open in its
  * firewall.
  */
@@ -130,6 +131,7 @@ const int dns_array[4] = {192, 168, 98, 1};
 #define CLOCK_FONT                 6       // font code (7 = 79px wide, 6 = 73px, 5 = 51px); a smaller one is used if it does not fit
 #define CLOCK_COLOR                7       // colour code as in |T|: 7 = white
 #define TIME_ZONE_OFFSET_SECONDS   (5 * 3600 + 30 * 60)   // the PC sends UTC; IST is UTC+5:30
+#define TIME_SYNC_WINDOW_S         30      // at power-on, how long to keep asking the PC for the time
 const int default_time_pc_ip_array[4] = {192, 168, 98, 111};
 
 
