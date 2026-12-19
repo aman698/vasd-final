@@ -103,6 +103,10 @@ const int FONT_COUNT = sizeof(FONT_TABLE) / sizeof(FONT_TABLE[0]);
 // Longest <text> a |T| / |C| command may carry.
 #define MAX_TEXT_LEN 32
 
+// Longest vehicle number plate a speed |T| command may carry, e.g.
+// "MH 12 AB 1234" (13).
+#define MAX_PLATE_LEN 15
+
 // How long HARDRST must stay at GND before the EEPROM is erased.
 #define HARD_RESET_HOLD_MS 3000UL
 
@@ -136,7 +140,7 @@ struct SpeedFrame {
   char number[4];
   DMD_Standard_Font* numberFont;
   int numberX, numberY;
-  const char* line;
+  char line[MAX_PLATE_LEN + 1];   // the number plate, or the status text
   DMD_Standard_Font* lineFont;
   int lineX, lineY;
   uint16_t numberColor;
@@ -350,7 +354,13 @@ bool parseNumber(const String &s, int minValue, int maxValue, int &value) {
   |T|0-0|<0-999>|... shows a vehicle speed: the number in the top
   SPEED_AREA_HEIGHT rows, UNDER_SPEED_TEXT / OVER_SPEED_TEXT in the rows
   below. Above maxSpeedLimit both are drawn in the over colour and blink.
+  |T|0-0|<0-999>|<color>|<font>|<effect>|<reserve>|<number plate>| shows the
+  vehicle's number plate on that line instead of the status text.
 --------------------------------------------------------------------------*/
+
+static_assert(sizeof(UNDER_SPEED_TEXT) <= MAX_PLATE_LEN + 1 &&
+              sizeof(OVER_SPEED_TEXT) <= MAX_PLATE_LEN + 1,
+              "UNDER_SPEED_TEXT / OVER_SPEED_TEXT must be at most MAX_PLATE_LEN characters");
 
 static_assert(DEFAULT_MAX_SPEED_LIMIT >= 1 && DEFAULT_MAX_SPEED_LIMIT <= 999,
               "DEFAULT_MAX_SPEED_LIMIT must be 1-999");
@@ -383,6 +393,35 @@ bool lineFontFits(int code) {
         bottom - top + 1 > PANEL.height() - SPEED_AREA_HEIGHT)
       return false;
   }
+  return true;
+}
+
+// The font for the line below the speed area: SPEEDFONT's line font if
+// `text` fits the line in it (always true for the status texts), otherwise
+// the biggest smaller font that fits. Returns the text's lit rows in it.
+DMD_Standard_Font* fitLineFont(const char* text, int &inkTop, int &inkBottom) {
+  for (int code = speedStyle.lineFont; code >= 1; code--) {
+    DMD_Standard_Font* font = FONT_TABLE[code];
+    if (textWidth(font, text) > PANEL.width())
+      continue;
+
+    textInkRows(font, text, inkTop, inkBottom);
+    if (inkBottom - inkTop + 1 <= PANEL.height() - SPEED_AREA_HEIGHT)
+      return font;
+  }
+
+  textInkRows(FONT_TABLE[1], text, inkTop, inkBottom);
+  return FONT_TABLE[1];
+}
+
+// A number plate: 1-MAX_PLATE_LEN letters, digits, spaces and '-'.
+bool isValidPlate(const String &s) {
+  if (s.length() == 0 || s.length() > MAX_PLATE_LEN)
+    return false;
+
+  for (unsigned int i = 0; i < s.length(); i++)
+    if (!isAlphaNumeric(s[i]) && s[i] != ' ' && s[i] != '-')
+      return false;
   return true;
 }
 
@@ -471,7 +510,8 @@ unsigned long blinkLastToggle = 0;
 
 // `commandColor` is the |T| command's <color>: the number's colour while the
 // speed is within the limit. Above it, number and line take the over colour.
-void buildSpeedFrame(int speed, uint16_t commandColor, SpeedFrame &f) {
+// `plate` is the number plate to show on the line, or "" for the status text.
+void buildSpeedFrame(int speed, uint16_t commandColor, const char* plate, SpeedFrame &f) {
   f.over = speed > maxSpeedLimit;
   snprintf(f.number, sizeof(f.number), "%d", speed);
   if (f.over) {
@@ -482,7 +522,8 @@ void buildSpeedFrame(int speed, uint16_t commandColor, SpeedFrame &f) {
     f.numberColor = commandColor;
     f.lineColor = colorFromCode(speedStyle.underLineColor);
   }
-  f.line = f.over ? OVER_SPEED_TEXT : UNDER_SPEED_TEXT;
+  const char* line = plate[0] ? plate : (f.over ? OVER_SPEED_TEXT : UNDER_SPEED_TEXT);
+  snprintf(f.line, sizeof(f.line), "%s", line);
 
   // The number: SPEEDFONT's number font if the number fits the speed area in
   // it, otherwise the biggest font that does. Centred in the speed area.
@@ -502,9 +543,8 @@ void buildSpeedFrame(int speed, uint16_t commandColor, SpeedFrame &f) {
   f.numberX = (PANEL.width() - textWidth(font, f.number)) / 2;
   f.numberY = (SPEED_AREA_HEIGHT - (inkBottom - inkTop + 1)) / 2 - inkTop;
 
-  // The status line, centred in the rows below the speed area.
-  f.lineFont = FONT_TABLE[speedStyle.lineFont];
-  textInkRows(f.lineFont, f.line, inkTop, inkBottom);
+  // The plate / status line, centred in the rows below the speed area.
+  f.lineFont = fitLineFont(f.line, inkTop, inkBottom);
   f.lineX = (PANEL.width() - textWidth(f.lineFont, f.line)) / 2;
   f.lineY = SPEED_AREA_HEIGHT +
             (PANEL.height() - SPEED_AREA_HEIGHT - (inkBottom - inkTop + 1)) / 2 - inkTop;
@@ -527,11 +567,11 @@ void drawSpeedFrame(const SpeedFrame &f, bool visible) {
   PANEL.swapBuffers(true);
 }
 
-// |T|0-0|<speed>|<color>|: clears the panel, draws number and status line
-// and, for an overspeed, starts the blink (a new speed always restarts it).
-void showSpeed(int speed, uint16_t commandColor) {
+// |T|0-0|<speed>|<color>|: clears the panel, draws number and plate / status
+// line and, for an overspeed, starts the blink (a new speed always restarts it).
+void showSpeed(int speed, uint16_t commandColor, const char* plate) {
   blinkActive = false;
-  buildSpeedFrame(speed, commandColor, shownSpeed);
+  buildSpeedFrame(speed, commandColor, plate, shownSpeed);
 
   PANEL.clearScreen(true);
   // The big number decides: the red-brightness limit is about large red glyphs.
@@ -547,7 +587,7 @@ void showSpeed(int speed, uint16_t commandColor) {
   }
 }
 
-// |C|0-0|<speed>|: removes the speed on the panel, number and status line.
+// |C|0-0|<speed>|: removes the speed on the panel, number and plate / status line.
 void eraseSpeed() {
   blinkActive = false;
   if (speedOnScreen)
@@ -590,10 +630,11 @@ void updateSpeedBlink() {
 // a |T| at any other position is drawn on top of what is already shown.
 // In auto mode a <text> of only digits is a speed (see SPEED MODE above):
 // <color> is the number's colour while the speed is within the limit, and
-// <font> is not used.
+// <font> is not used. An 8th field, |T|0-0|85|2|0|0|0|MH 12 AB 1234|, is the
+// vehicle's number plate, shown in place of UNDERSPEED / OVERSPEED.
 // <effect> and <reserve> are accepted but not used.
 void parsePanelCommand(const String &line) {
-  const int MAX_FIELDS = 7;
+  const int MAX_FIELDS = 8;
   String field[MAX_FIELDS];
   int count = 0;
   int start = 1;  // skip the leading '|'
@@ -642,10 +683,21 @@ void parsePanelCommand(const String &line) {
 
   int speed;
   if (autoMode && parseNumber(text, 0, 999, speed)) {
-    if (cmd == "T")
-      showSpeed(speed, colorFromCode(field[3].toInt()));
-    else
+    if (cmd == "T") {
+      String plate = field[7];  // "" when the command has no plate field
+      plate.trim();
+      if (plate.length() > 0 && !isValidPlate(plate)) {
+        Serial.println("Panel command rejected: number plate must be 1-15 letters, digits, spaces or '-'.");
+        return;
+      }
+
+      char plateBuf[MAX_PLATE_LEN + 1];
+      plate.toCharArray(plateBuf, sizeof(plateBuf));
+      showSpeed(speed, colorFromCode(field[3].toInt()), plateBuf);
+    }
+    else {
       eraseSpeed();
+    }
     return;
   }
 

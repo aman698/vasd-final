@@ -97,6 +97,9 @@ const int dns_array[4] = {192, 168, 98, 1};
  *   speed >  max limit : number and OVER_SPEED_TEXT in the over colour,
  *                        both blinking OVERSPEED_BLINKS times
  * The |T| command's <font> is not used for a speed.
+ * A number plate as an 8th field, |T|0-0|85|2|0|0|0|MH 12 AB 1234|, is shown
+ * on the status line instead of UNDER_SPEED_TEXT / OVER_SPEED_TEXT, in the
+ * same colours, in the line font or the biggest smaller one it fits.
  * MAXLIMIT, SPEEDCOLOR and SPEEDFONT change the limit, colours and fonts over
  * TCP and save them in EEPROM; the values here are the defaults.
  */
