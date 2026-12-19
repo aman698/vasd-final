@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VASD User Guide</title>
+<style>
+  /* Margins keep the text inside the letterhead's free area: below the logo,
+     above the footer, clear of the side bars. */
+  @page { size: A4; margin: 36mm 20mm 30mm 20mm; }
+  html, body { background: transparent; margin: 0; }
+  body {
+    font-family: Calibri, "Segoe UI", Arial, sans-serif;
+    font-size: 11pt;
+    line-height: 1.38;
+    color: #1d1d1b;
+  }
+  h1 { text-align: center; font-size: 26pt; margin: 0; }
+  .subtitle { text-align: center; font-size: 16pt; margin: 0; }
+  .doc { text-align: center; font-size: 13pt; font-weight: bold; margin: 4pt 0 0; color: #8a5a2b; }
+  .rev { text-align: center; font-size: 9pt; color: #666; margin: 2pt 0 6pt; }
+  .intro { text-align: center; margin: 0 10mm 4pt; }
+  h2 {
+    font-size: 14pt; color: #8a5a2b;
+    border-bottom: 1.5pt solid #8fb46f; padding-bottom: 2pt;
+    margin: 12pt 0 6pt; break-after: avoid;
+  }
+  h3 { font-size: 11.5pt; margin: 0 0 3pt; break-after: avoid; }
+  p { margin: 3pt 0 5pt; }
+  ul, ol { margin: 3pt 0 6pt; padding-left: 16pt; }
+  li { margin: 2pt 0; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 10pt; }
+  .page { break-before: page; }
+  .keep { break-inside: avoid; }
+  img { display: block; width: 100%; }
+  figure { margin: 0; }
+  figcaption { font-size: 9.5pt; color: #555; text-align: center; margin-top: 2pt; }
+
+  /* A command to type. */
+  .cmd {
+    font-family: Consolas, "Courier New", monospace; font-size: 11.5pt; font-weight: bold;
+    color: #1f4e9a; background: #f2f5fa; border-left: 3pt solid #1f4e9a;
+    padding: 3pt 8pt; margin: 2pt 0 5pt; white-space: nowrap;
+  }
+  .label { font-size: 8.5pt; font-weight: bold; color: #8a5a2b; text-transform: uppercase; letter-spacing: 0.6pt; }
+
+  /* An example: what to send, and a picture of what the display shows. */
+  .ex {
+    display: grid; grid-template-columns: 1fr 62mm; gap: 6mm; align-items: center;
+    border: 0.6pt solid #d6d6d6; border-radius: 4pt; padding: 3mm 4mm;
+    margin: 3mm 0; break-inside: avoid;
+  }
+  /* Two pictures under the text. */
+  .ex.two { grid-template-columns: 1fr 1fr; align-items: start; }
+  .ex.two > div:first-child { grid-column: 1 / 3; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8mm; margin: 3mm 14mm; break-inside: avoid; }
+
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 8pt; font-size: 10pt; }
+  tr { break-inside: avoid; }
+  th, td { border: 0.6pt solid #b9b9b9; padding: 3pt 6pt; text-align: left; vertical-align: top; }
+  th { background: #eef2e8; }
+  td.c, th.c { text-align: center; }
+  td code { white-space: nowrap; }
+
+  /* The parts of a command, each in its own colour. */
+  .parts-line { font-family: Consolas, "Courier New", monospace; font-size: 15pt; font-weight: bold;
+                text-align: center; margin: 4pt 0 6pt; }
+  .p { padding: 1pt 2pt; border-radius: 2pt; }
+  .p1 { background: #dce8f8; } .p2 { background: #fde9c8; } .p3 { background: #d9f2dc; }
+  .p4 { background: #f7dbe9; } .p5 { background: #e6e6e6; } .p6 { background: #e7defa; }
+  .bar { color: #999; }
+
+  .swatch { display: inline-block; width: 46pt; height: 10pt; border-radius: 5pt; vertical-align: middle; }
+  .tip { background: #fbf6ec; border: 0.6pt solid #e3cfa6; border-radius: 4pt; padding: 3mm 4mm; margin: 4mm 0; break-inside: avoid; }
+  .tip b:first-child { color: #8a5a2b; }
+  .diagram { margin: 2mm 0 3mm; }
+</style>
+</head>
+<body>
+
+<h1>VASD</h1>
+<p class="subtitle">Vehicle Actuated Speed Display</p>
+<p class="doc">User Guide</p>
+<p class="rev">Revision: December 2026</p>
+<p class="intro">This guide shows how to use the display: what to send to it from a computer, and what it shows.
+Every picture shows exactly what appears on the display.</p>
+
+<h2>1. The display at a glance</h2>
+<figure style="margin: 2mm 16mm 1mm;"><img src="images/display_parts.png" alt="The display showing the clock, the speed 85 and the number plate MH12AB1234"></figure>
+<ul>
+  <li><b>Clock</b>: the current time, in the top right corner. It is always shown.</li>
+  <li><b>Vehicle speed</b>: large, in the middle. Green while the vehicle is within the speed limit, red and blinking above it.</li>
+  <li><b>Number plate</b>: the vehicle's number, under the speed. When no number is sent, the display shows
+      UNDERSPEED or OVERSPEED there instead.</li>
+</ul>
+
+<div class="keep">
+<h2>2. Switching on</h2>
+<p>When the display is switched on, it shows the logo for 10 seconds. Then the clock appears, and the display
+takes the time from the time computer (see section 9). After a few seconds, and at most 40 seconds after switching
+on, it is ready for commands.</p>
+<div class="pair" style="margin: 2mm 24mm 0;">
+  <figure><img src="images/power_on_logo.png" alt="The company logo on the display">
+    <figcaption>First: the company logo, for 10 seconds</figcaption></figure>
+  <figure><img src="images/clock_only.png" alt="The display showing only the clock">
+    <figcaption>Then: the clock. The display is ready.</figcaption></figure>
+</div>
+</div>
+
+<h2>3. Connecting a computer</h2>
+<svg class="diagram" viewBox="0 0 680 215" width="100%" xmlns="http://www.w3.org/2000/svg" font-family="Calibri, Segoe UI, Arial" fill="#1d1d1b">
+  <!-- computer -->
+  <rect x="45" y="22" width="150" height="100" rx="8" fill="#e9eef5" stroke="#4a4a4a" stroke-width="3"/>
+  <rect x="57" y="34" width="126" height="76" rx="3" fill="#ffffff" stroke="#b9c3cf"/>
+  <text x="65" y="58" font-family="Consolas, Courier New" font-size="10.5" font-weight="bold" fill="#1f4e9a">|T|0-0|85|2|0|1|0|</text>
+  <text x="65" y="74" font-family="Consolas, Courier New" font-size="10.5" font-weight="bold" fill="#1f4e9a">MH12AB1234|</text>
+  <rect x="130" y="86" width="44" height="16" rx="3" fill="#1f4e9a"/>
+  <text x="152" y="98" font-size="10" font-weight="bold" fill="#fff" text-anchor="middle">Send</text>
+  <path d="M25 132 L215 132 L200 122 L40 122 Z" fill="#c9d1db" stroke="#4a4a4a" stroke-width="3" stroke-linejoin="round"/>
+  <text x="120" y="160" font-size="17" font-weight="bold" text-anchor="middle">Your computer</text>
+  <text x="120" y="180" font-size="14" fill="#555" text-anchor="middle">with the control program</text>
+  <!-- cable -->
+  <path d="M215 112 C 300 112, 330 80, 440 84" fill="none" stroke="#f0a020" stroke-width="7" stroke-linecap="round"/>
+  <rect x="432" y="76" width="16" height="16" rx="2" fill="#4a4a4a"/>
+  <text x="330" y="66" font-size="15" font-weight="bold" text-anchor="middle">LAN (Ethernet) cable</text>
+  <!-- display -->
+  <image href="images/speed_85_plate.png" x="450" y="8" width="200" height="153"/>
+  <text x="550" y="182" font-size="17" font-weight="bold" text-anchor="middle">VASD display</text>
+  <text x="550" y="202" font-size="14" fill="#555" text-anchor="middle">192.168.98.167, port 4001</text>
+</svg>
+<table>
+  <tr><th style="width:42%">Display address (IP address)</th><td><code>192.168.98.167</code></td></tr>
+  <tr><th>Port</th><td><code>4001</code></td></tr>
+</table>
+<p>Connect the computer to the display with a LAN cable, directly or through a network switch. The computer's
+own address must start with the same three numbers, <code>192.168.98.</code>, with a different last number.</p>
+
+<h2>4. How to send a command</h2>
+<ol>
+  <li>Open the VASD control program, or any program that can send text to a network address
+      (a "TCP client").</li>
+  <li>Connect to address <code>192.168.98.167</code>, port <code>4001</code>.</li>
+  <li>Type the command exactly as shown in this guide, and press <b>Send</b>.</li>
+</ol>
+<div class="tip">
+  <b>Typing the commands</b>
+  <ul>
+    <li>Use capital <b>T</b> and <b>C</b>, and capital letters in SET, MAXLIMIT and the other settings.</li>
+    <li>The <b>|</b> sign is on the key above Enter: press <b>Shift + \</b>. Every <b>|</b> is needed, also the last one.</li>
+    <li>Do not add spaces, except inside a message such as <code>SLOW DOWN</code>.</li>
+    <li>Only one computer can be connected at a time. Disconnect before connecting from another computer.</li>
+    <li>The display does not answer. Check the result on the display itself.</li>
+  </ul>
+</div>
+
+<h2>5. Showing a vehicle speed</h2>
+<div class="ex">
+  <div>
+    <h3>Speed with the number plate</h3>
+    <div class="label">Send</div>
+    <div class="cmd">|T|0-0|85|2|0|1|0|MH12AB1234|</div>
+    <p>The speed <b>85</b> appears in green, with the vehicle number <b>MH12AB1234</b> below it in white.</p>
+  </div>
+  <figure><img src="images/speed_85_plate.png" alt="85 in green, MH12AB1234 in white"></figure>
+</div>
+<div class="ex">
+  <div>
+    <h3>Speed above the limit</h3>
+    <div class="label">Send</div>
+    <div class="cmd">|T|0-0|120|2|0|1|0|MH12AB1234|</div>
+    <p>The speed limit is 100. Above it, the speed and the number plate turn <b>red</b> and blink 10 times,
+    then stay on.</p>
+  </div>
+  <figure><img src="images/speed_120_plate.png" alt="120 and MH12AB1234 in red"></figure>
+</div>
+<div class="ex two">
+  <div>
+    <h3>Speed without a number plate</h3>
+    <p>Leave the number plate out, and the display shows <b>UNDERSPEED</b> or <b>OVERSPEED</b> below the speed.</p>
+  </div>
+  <div>
+    <div class="label">Send</div>
+    <div class="cmd">|T|0-0|85|2|0|1|0|</div>
+    <figure><img src="images/speed_85.png" alt="85 in green, UNDERSPEED in white"></figure>
+  </div>
+  <div>
+    <div class="label">Send</div>
+    <div class="cmd">|T|0-0|120|2|0|1|0|</div>
+    <figure><img src="images/speed_120.png" alt="120 and OVERSPEED in red"></figure>
+  </div>
+</div>
+
+<h2>What the parts of the command mean</h2>
+<p class="parts-line"><span class="bar">|</span><span class="p p1">T</span><span class="bar">|</span><span class="p p2">0-0</span><span class="bar">|</span><span class="p p3">85</span><span class="bar">|</span><span class="p p4">2</span><span class="bar">|</span><span class="p p5">0|1|0</span><span class="bar">|</span><span class="p p6">MH12AB1234</span><span class="bar">|</span></p>
+<table>
+  <tr><th style="width:24%">Part</th><th>Meaning</th></tr>
+  <tr><td><span class="p p1"><code>T</code></span></td><td>Show. (<code>C</code> removes, see section 7.)</td></tr>
+  <tr><td><span class="p p2"><code>0-0</code></span></td><td>Place it automatically, as large as fits. Always <code>0-0</code> for a speed.</td></tr>
+  <tr><td><span class="p p3"><code>85</code></span></td><td>The vehicle speed: a number from 0 to 999.</td></tr>
+  <tr><td><span class="p p4"><code>2</code></span></td><td>The colour of the speed while it is within the limit. 2 is green; all colours are in section 8.</td></tr>
+  <tr><td><span class="p p5"><code>0|1|0</code></span></td><td>Always the same. Type it as shown.</td></tr>
+  <tr><td><span class="p p6"><code>MH12AB1234</code></span></td><td>The number plate: letters, numbers and <code>-</code>, up to 15. Optional.
+      Spaces are left out: <code>MH 12 AB 1234</code> is shown as <code>MH12AB1234</code>.
+      Very long numbers are shown in smaller letters.</td></tr>
+</table>
+
+<h2>6. Showing a message</h2>
+<div class="ex">
+  <div>
+    <h3>A message, as large as fits</h3>
+    <div class="label">Send</div>
+    <div class="cmd">|T|0-0|SLOW DOWN|3|0|1|0|</div>
+    <p>Write your own message in place of <code>SLOW DOWN</code>: up to 32 letters, numbers and spaces.
+    <b>3</b> is the colour (yellow). The display picks the largest size that fits and puts it in the middle.</p>
+  </div>
+  <figure><img src="images/text_slow_down.png" alt="SLOW DOWN in yellow"></figure>
+</div>
+<div class="ex">
+  <div>
+    <h3>A message at a chosen place and size</h3>
+    <div class="label">Send</div>
+    <div class="cmd">|T|10-40|HELLO|2|5|1|0|</div>
+    <p><b>10-40</b> is the place: 10 dots from the left, 40 dots from the top (the display is 128 × 96 dots).
+    <b>2</b> is the colour (green), <b>5</b> the size: from 1 (smallest) to 34 (largest).
+    It is added to what is already shown.</p>
+  </div>
+  <figure><img src="images/text_hello.png" alt="HELLO in green, small, at the left"></figure>
+</div>
+
+<h2>7. Removing and clearing</h2>
+<div class="ex">
+  <div>
+    <h3>Clear the whole display</h3>
+    <div class="label">Send</div>
+    <div class="cmd">|C|0-0|CLEAR|0|0|1|0|</div>
+    <p>Everything is removed. Only the clock stays.</p>
+  </div>
+  <figure><img src="images/clock_only.png" alt="Only the clock"></figure>
+</div>
+<p>To remove only one thing, send the command that showed it again, with <b>C</b> in place of <b>T</b>:</p>
+<table>
+  <tr><th style="width:50%">To remove</th><th>Send</th></tr>
+  <tr><td>The speed 85 and the line below it</td><td><code>|C|0-0|85|0|0|1|0|</code></td></tr>
+  <tr><td>The message SLOW DOWN</td><td><code>|C|0-0|SLOW DOWN|3|0|1|0|</code></td></tr>
+  <tr><td>The message HELLO</td><td><code>|C|10-40|HELLO|2|5|1|0|</code></td></tr>
+</table>
+
+<h2>8. Colours</h2>
+<div style="display:grid; grid-template-columns: 78mm 1fr; gap: 8mm; align-items: center;" class="keep">
+  <figure><img src="images/colours.png" alt="The digits 1 to 7, each in its colour"></figure>
+  <table style="margin:0">
+    <tr><th class="c" style="width:22%">Number</th><th>Colour</th><th></th></tr>
+    <tr><td class="c">1</td><td>Red</td><td><span class="swatch" style="background:#ff2d23"></span></td></tr>
+    <tr><td class="c">2</td><td>Green</td><td><span class="swatch" style="background:#28eb46"></span></td></tr>
+    <tr><td class="c">3</td><td>Yellow</td><td><span class="swatch" style="background:#ffcd00"></span></td></tr>
+    <tr><td class="c">4</td><td>Blue</td><td><span class="swatch" style="background:#2d69ff"></span></td></tr>
+    <tr><td class="c">5</td><td>Magenta</td><td><span class="swatch" style="background:#eb37eb"></span></td></tr>
+    <tr><td class="c">6</td><td>Cyan</td><td><span class="swatch" style="background:#00e1f0"></span></td></tr>
+    <tr><td class="c">7</td><td>White</td><td><span class="swatch" style="background:#fff; border:0.6pt solid #999"></span></td></tr>
+  </table>
+</div>
+
+<h2>9. The clock</h2>
+<div class="pair">
+  <figure><img src="images/clock_only.png" alt="The clock showing 10:30:45">
+    <figcaption>Time taken from the time computer</figcaption></figure>
+  <figure><img src="images/clock_counting.png" alt="The clock showing 00:00:12">
+    <figcaption>No time computer found: counts from 00:00:00</figcaption></figure>
+</div>
+<ul>
+  <li>When switched on, the display takes the time from the <b>time computer</b>
+      (normally <code>192.168.98.111</code>, it can be the same computer that sends the commands).</li>
+  <li>If the time computer does not answer within 30 seconds, the clock counts from 00:00:00 instead.</li>
+  <li>To set the time again at any moment, send <code>TIMERIP</code> with the time computer's address,
+      for example <code>TIMERIP,192,168,98,111</code>.</li>
+  <li>The time computer is set up once by a technician (see the VASD Communication Protocol, section 7).</li>
+</ul>
+
+<div class="keep">
+<h2>10. Settings</h2>
+<p>The display remembers these settings, also after it is switched off. Type them with commas and no spaces.</p>
+<table>
+  <thead><tr><th style="width:36%">To change</th><th style="width:34%">Send, for example</th><th>Factory setting</th></tr></thead>
+  <tr><td>The speed limit (1 to 999)</td><td><code>MAXLIMIT,80</code></td><td>100</td></tr>
+  <tr><td>The colours of a speed: first the line below the speed, then everything above the limit</td>
+      <td><code>SPEEDCOLOR,7,1</code></td><td>7, 1 (white, red)</td></tr>
+  <tr><td>The sizes of a speed: first the speed (0 = as large as fits), then the line below it (1 to 7)</td>
+      <td><code>SPEEDFONT,0,7</code></td><td>0, 7</td></tr>
+  <tr><td>The time computer's address (also sets the time at once)</td><td><code>TIMERIP,192,168,98,111</code></td><td>192.168.98.111</td></tr>
+  <tr><td>The display's address</td><td><code>SET,192,168,98,170</code></td><td>192.168.98.167</td></tr>
+  <tr><td>The display's hardware number (MAC), only when several displays share one network: a different number, 0 to 255, for each</td>
+      <td><code>SETMAC,238</code></td><td>237</td></tr>
+</table>
+</div>
+<div class="ex">
+  <div>
+    <h3>Example: a lower speed limit</h3>
+    <div class="label">Send</div>
+    <div class="cmd">MAXLIMIT,80</div>
+    <div class="label">Then</div>
+    <div class="cmd">|T|0-0|85|2|0|1|0|</div>
+    <p>With the limit at 80, a speed of 85 is an overspeed: it is shown in red with OVERSPEED, and blinks.</p>
+  </div>
+  <figure><img src="images/speed_85_limit_80.png" alt="85 and OVERSPEED in red"></figure>
+</div>
+<div class="tip">
+  <b>After SET, SETMAC or TIMERIP</b> the connection closes. Connect again; after SET, to the new address.
+  Write the new address down: if it is lost, a factory reset brings back 192.168.98.167.
+</div>
+
+<h2>11. Factory reset</h2>
+<p>A factory reset brings back all the factory settings in the table of section 10, including the address
+<code>192.168.98.167</code>. A technician holds the display's reset input (HARDRST) connected to GND for
+3 seconds; the display then starts again.</p>
+
+<h2>12. If something does not work</h2>
+<table>
+  <thead><tr><th style="width:34%">Problem</th><th>What to do</th></tr></thead>
+  <tr><td>The display does not change</td>
+      <td>Check the cable. Wait until the clock is shown after switching on. Check the address and the port
+      (<code>192.168.98.167</code>, <code>4001</code>). Check the command letter by letter, with every <b>|</b>.
+      Make sure no other computer is connected to the display.</td></tr>
+  <tr><td>The computer cannot connect after SET</td>
+      <td>Connect to the new address. If it is not known, do a factory reset (section 11).</td></tr>
+  <tr><td>The clock starts from 00:00:00</td>
+      <td>The time computer did not answer. Check that it is on and connected, then send
+      <code>TIMERIP,192,168,98,111</code> (with its address).</td></tr>
+  <tr><td>The number plate is not shown</td>
+      <td>Check the <b>|</b> after the number plate, and that it has only letters, numbers and <code>-</code>.</td></tr>
+  <tr><td>A slow vehicle is shown in red</td>
+      <td>Check the speed limit: send <code>MAXLIMIT</code> with the right limit, for example <code>MAXLIMIT,100</code>.</td></tr>
+</table>
+
+<h2>13. All commands</h2>
+<table>
+  <thead><tr><th style="width:52%">Send</th><th>What it does</th></tr></thead>
+  <tr><td><code>|T|0-0|85|2|0|1|0|MH12AB1234|</code></td><td>Speed with number plate</td></tr>
+  <tr><td><code>|T|0-0|85|2|0|1|0|</code></td><td>Speed with UNDERSPEED / OVERSPEED</td></tr>
+  <tr><td><code>|T|0-0|SLOW DOWN|3|0|1|0|</code></td><td>Message, as large as fits</td></tr>
+  <tr><td><code>|T|10-40|HELLO|2|5|1|0|</code></td><td>Message at a chosen place and size</td></tr>
+  <tr><td><code>|C|0-0|CLEAR|0|0|1|0|</code></td><td>Clear the display (the clock stays)</td></tr>
+  <tr><td><code>|C|0-0|85|0|0|1|0|</code></td><td>Remove a speed</td></tr>
+  <tr><td><code>MAXLIMIT,80</code></td><td>Speed limit</td></tr>
+  <tr><td><code>SPEEDCOLOR,7,1</code></td><td>Colours of a speed</td></tr>
+  <tr><td><code>SPEEDFONT,0,7</code></td><td>Sizes of a speed</td></tr>
+  <tr><td><code>TIMERIP,192,168,98,111</code></td><td>Time computer's address; sets the time</td></tr>
+  <tr><td><code>SET,192,168,98,170</code></td><td>Display's address</td></tr>
+  <tr><td><code>SETMAC,238</code></td><td>Display's hardware number (MAC)</td></tr>
+</table>
+
+</body>
+</html>
