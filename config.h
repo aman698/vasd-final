@@ -32,7 +32,8 @@ uint8_t RGBPinsList[] = { 11, 0, 1, 2, 3, 4, 5 }; // CLK, R0, G0, B0, R1, G1, B1
  * Minimum Brightness
  *
  * Layout: 4 x 3 panels of 32x32 = 128 x 96 pixels.
- * Valid |T| / |C| positions are x 0-127, y 0-95.
+ * Valid |T| / |C| positions are x 0-127, y 0-95. Rows 0-15 belong to the
+ * clock (see CLOCK below), which draws over anything put there.
  */
 
 #define DISPLAYS_ACROSS 4
@@ -90,8 +91,8 @@ const int dns_array[4] = {192, 168, 98, 1};
 /*
  * SPEED MODE
  * A |T| in auto mode (x-y = 0-0) whose text is only digits (0-999) is shown
- * as a vehicle speed: the number in the top SPEED_AREA_HEIGHT rows and a
- * status line in the rows below it.
+ * as a vehicle speed: the number in the rows between the clock and
+ * SPEED_AREA_HEIGHT, and a status line in the rows below.
  *   speed <= max limit : number in the |T| command's own <color>,
  *                        UNDER_SPEED_TEXT in the UNDERSPEED line colour
  *   speed >  max limit : number and OVER_SPEED_TEXT in the over colour,
@@ -104,7 +105,7 @@ const int dns_array[4] = {192, 168, 98, 1};
  * TCP and save them in EEPROM; the values here are the defaults.
  */
 #define DEFAULT_MAX_SPEED_LIMIT    100     // 1-999
-#define SPEED_AREA_HEIGHT          80      // rows 0-79: number, 80-95: status line
+#define SPEED_AREA_HEIGHT          80      // rows 16-79: number, 80-95: status line
 #define UNDER_SPEED_TEXT           "UNDERSPEED"
 #define OVER_SPEED_TEXT            "OVERSPEED"
 #define DEFAULT_UNDER_LINE_COLOR   7       // UNDERSPEED line; colour codes as in |T|: 7 = white
@@ -114,11 +115,30 @@ const int dns_array[4] = {192, 168, 98, 1};
 #define OVERSPEED_BLINK_MS         500     // 500 ms off + 500 ms on = one blink
 #define OVERSPEED_BLINKS           10
 
+/*
+ * CLOCK
+ * The top right corner (in the top CLOCK_AREA_HEIGHT rows) always shows a
+ * clock, HH:MM:SS (24-hour). It counts up from 00:00:00 at power-on and
+ * never stops. At power-on the board asks the PC set by TIMERIP,a,b,c,d (or
+ * default_time_pc_ip_array until one is set) for the time over NTP (UDP
+ * port 123); if the PC answers, the clock runs from the PC's time instead.
+ * It asks only then, and again at a TIMERIP.
+ * The PC must run the Windows Time NTP server, with UDP 123 open in its
+ * firewall.
+ */
+#define CLOCK_AREA_HEIGHT          16      // rows 0-15
+#define CLOCK_FONT                 6       // font code (7 = 79px wide, 6 = 73px, 5 = 51px); a smaller one is used if it does not fit
+#define CLOCK_COLOR                7       // colour code as in |T|: 7 = white
+#define TIME_ZONE_OFFSET_SECONDS   (5 * 3600 + 30 * 60)   // the PC sends UTC; IST is UTC+5:30
+const int default_time_pc_ip_array[4] = {192, 168, 98, 111};
+
 
 /*
    EEPROM (EEPROM_SIZE bytes):
      bytes 0-3    MCU IP octets written by SET
      byte  4      EEPROM_IP_VALID_MARK once SET has saved an IP
+     bytes 10-13  time PC IP octets written by TIMERIP
+     byte  14     EEPROM_TIME_PC_IP_VALID_MARK once TIMERIP has saved one
      bytes 40-43  max speed limit (int) written by MAXLIMIT
      byte  44     EEPROM_MAX_SPEED_VALID_MARK once a limit is saved
      bytes 48-51  UNDERSPEED line colour, over colour, number font, line font
@@ -129,13 +149,17 @@ const int dns_array[4] = {192, 168, 98, 1};
    At boot each value is used only if its marker is there and the value is
    valid. Otherwise the default from this file is used, and the default max
    limit is saved. Bytes 40-44 are where the older firmware kept its limit,
-   so a limit saved by it carries over. A hard reset erases all EEPROM_SIZE
-   bytes, so everything (IP, MAC, speed settings) goes back to these defaults.
+   and bytes 10-14 its TIMERIP IP, so values saved by it carry over. A hard
+   reset erases all EEPROM_SIZE bytes, so everything (IP, MAC, time PC IP,
+   speed settings) goes back to these defaults.
 */
 #define EEPROM_SIZE                    64
 #define EEPROM_IP_ADDR                 0
 #define EEPROM_IP_VALID_ADDR           4
 #define EEPROM_IP_VALID_MARK           0xA5
+#define EEPROM_TIME_PC_IP_ADDR         10
+#define EEPROM_TIME_PC_IP_VALID_ADDR   14
+#define EEPROM_TIME_PC_IP_VALID_MARK   0xBB
 #define EEPROM_MAX_SPEED_ADDR          40
 #define EEPROM_MAX_SPEED_VALID_ADDR    44
 #define EEPROM_MAX_SPEED_VALID_MARK    0xA5

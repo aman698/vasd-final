@@ -272,12 +272,96 @@ void drawTextWithSpaces(DMD_Standard_Font* font, int x, int y, const char* text,
   }
 }
 
-// Picks the biggest font in which `text` fits an area as wide as the panel
-// and `areaHeight` rows tall - its width within PANEL.width() and its lit
-// rows within areaHeight - and returns it with those lit rows. Falls back to
-// the smallest font if none fits.
-DMD_Standard_Font* autoFitFont(const char* text, int areaHeight, int &inkTop, int &inkBottom) {
-  for (int code = FONT_COUNT - 1; code >= 1; code--) {
+// True if row `row`, column `col` of a glyph is lit. `index` and `w` are the
+// glyph's get_bitmap_index() and width. Same bit layout as DMD::drawChar()
+// and textInkRows(): a byte per 8 rows, the last byte holding the cell's
+// bottom 8 rows.
+bool glyphPixel(DMD_Standard_Font* font, uint16_t index, int w, int col, int row) {
+  int h = font->get_height();
+  int bytes = (h + 7) / 8;
+  if (row < 0 || row >= h)
+    return false;
+
+  int i = row / 8;
+  int bit = row % 8;
+  if (bytes > 1 && row >= (bytes - 1) * 8) {
+    i = bytes - 1;
+    bit = row - (h - 8);
+  }
+  return pgm_read_byte(font->font_ptr + index + col + i * w) & (1 << bit);
+}
+
+// The width drawTextInBand() gives character c: its glyph's width, a space's
+// gap, or - when digitWidth > 0 - digitWidth for a digit. 0 if c is not in
+// the font.
+int bandCharWidth(DMD_Standard_Font* font, char c, int digitWidth) {
+  if (digitWidth > 0 && isDigit(c))
+    return digitWidth;
+  return (c == ' ') ? spaceWidth(font) : font->get_char_width(c);
+}
+
+// The width of `text` as drawTextInBand() lays it out. With digitWidth 0 it
+// is textWidth().
+int bandTextWidth(DMD_Standard_Font* font, const char* text, int digitWidth) {
+  int width = 0;
+  for (const char* p = text; *p; p++) {
+    int w = bandCharWidth(font, *p, digitWidth);
+    if (w > 0)
+      width += w + font->interCharSpace;
+  }
+  return width > 0 ? width - font->interCharSpace : 0;
+}
+
+// Draws `text` like drawTextWithSpaces(), but touches only rows top..bottom,
+// and all of them: the text's lit pixels in `color`, the rest of the band
+// BLACK (so BLACK blanks the band). The library fills a character's whole
+// cell, which is taller than its glyph, so the clock, the speed number and
+// the line below it would blank parts of each other. The band is written
+// over in place, never blanked first, so the clock does not flicker.
+// digitWidth > 0 centres every digit in a cell that wide, so a clock whose
+// digits change keeps its place (in these fonts a '1' is narrower than a '4').
+void drawTextInBand(DMD_Standard_Font* font, int x, int y, const char* text,
+                    uint16_t color, int top, int bottom, int digitWidth) {
+  int right = x + bandTextWidth(font, text, digitWidth);   // the first column after the text
+  if (x > 0)
+    PANEL.drawFilledBox(0, top, x - 1, bottom, BLACK);
+  if (right < PANEL.width())
+    PANEL.drawFilledBox(right > 0 ? right : 0, top, PANEL.width() - 1, bottom, BLACK);
+
+  int col = x;
+  bool first = true;
+  for (const char* p = text; *p; p++) {
+    int cell = bandCharWidth(font, *p, digitWidth);
+    if (cell <= 0)
+      continue;   // not in the font; bandTextWidth() leaves it out too
+
+    if (!first) {   // the gap between two characters
+      PANEL.drawFilledBox(col, top, col + font->interCharSpace - 1, bottom, BLACK);
+      col += font->interCharSpace;
+    }
+    first = false;
+
+    int w = (*p == ' ') ? 0 : font->get_char_width(*p);   // the glyph; a space has none
+    uint16_t index = (w > 0) ? font->get_bitmap_index(*p) : 0;
+    int pad = (cell - w) / 2;   // a glyph narrower than its cell is centred in it
+    for (int j = 0; j < cell; j++, col++) {
+      if (col < 0 || col >= PANEL.width())
+        continue;
+      int glyphCol = j - pad;
+      for (int row = top; row <= bottom; row++) {
+        bool lit = glyphCol >= 0 && glyphCol < w && glyphPixel(font, index, w, glyphCol, row - y);
+        PANEL.drawPixel(col, row, lit ? color : BLACK);
+      }
+    }
+  }
+}
+
+// Picks the biggest font, from FONT_TABLE[startCode] down, in which `text`
+// fits an area as wide as the panel and `areaHeight` rows tall - its width
+// within PANEL.width() and its lit rows within areaHeight - and returns it
+// with those lit rows. Falls back to the smallest font if none fits.
+DMD_Standard_Font* fitFontFrom(int startCode, const char* text, int areaHeight, int &inkTop, int &inkBottom) {
+  for (int code = startCode; code >= 1; code--) {
     DMD_Standard_Font* font = FONT_TABLE[code];
     if (textWidth(font, text) > PANEL.width())
       continue;
@@ -291,18 +375,24 @@ DMD_Standard_Font* autoFitFont(const char* text, int areaHeight, int &inkTop, in
   return FONT_TABLE[1];
 }
 
+// The biggest of all the fonts that fits (see fitFontFrom()).
+DMD_Standard_Font* autoFitFont(const char* text, int areaHeight, int &inkTop, int &inkBottom) {
+  return fitFontFrom(FONT_COUNT - 1, text, areaHeight, inkTop, inkBottom);
+}
+
 // Draws `text` in `color` (BLACK erases it again).
-// x = y = 0 is auto mode: the biggest font that fits the panel, centred on
-// the panel, and fontCode is ignored. Otherwise the top-left corner of the
-// text is (x, y) in FONT_TABLE[fontCode].
+// x = y = 0 is auto mode: the biggest font that fits the panel below the
+// clock, centred there, and fontCode is ignored. Otherwise the top-left
+// corner of the text is (x, y) in FONT_TABLE[fontCode].
 void drawPanelText(int x, int y, const char* text, uint16_t color, int fontCode) {
   DMD_Standard_Font* font;
 
   if (x == 0 && y == 0) {
     int inkTop, inkBottom;
-    font = autoFitFont(text, PANEL.height(), inkTop, inkBottom);
+    int areaHeight = PANEL.height() - CLOCK_AREA_HEIGHT;
+    font = autoFitFont(text, areaHeight, inkTop, inkBottom);
     x = (PANEL.width() - textWidth(font, text)) / 2;
-    y = (PANEL.height() - (inkBottom - inkTop + 1)) / 2 - inkTop;
+    y = CLOCK_AREA_HEIGHT + (areaHeight - (inkBottom - inkTop + 1)) / 2 - inkTop;
   }
   else {
     font = FONT_TABLE[fontCode];
@@ -351,12 +441,16 @@ bool parseNumber(const String &s, int minValue, int maxValue, int &value) {
 
 /*--------------------------------------------------------------------------
   SPEED MODE (see config.h)
-  |T|0-0|<0-999>|... shows a vehicle speed: the number in the top
-  SPEED_AREA_HEIGHT rows, UNDER_SPEED_TEXT / OVER_SPEED_TEXT in the rows
-  below. Above maxSpeedLimit both are drawn in the over colour and blink.
+  |T|0-0|<0-999>|... shows a vehicle speed: the number in the rows between
+  the clock and SPEED_AREA_HEIGHT, UNDER_SPEED_TEXT / OVER_SPEED_TEXT in the
+  rows below. Above maxSpeedLimit both are drawn in the over colour and blink.
   |T|0-0|<0-999>|<color>|<font>|<effect>|<reserve>|<number plate>| shows the
   vehicle's number plate on that line instead of the status text.
 --------------------------------------------------------------------------*/
+
+static_assert(CLOCK_AREA_HEIGHT >= 1 && CLOCK_AREA_HEIGHT < SPEED_AREA_HEIGHT,
+              "the clock must end above the speed number");
+#define NUMBER_AREA_HEIGHT (SPEED_AREA_HEIGHT - CLOCK_AREA_HEIGHT)
 
 static_assert(sizeof(UNDER_SPEED_TEXT) <= MAX_PLATE_LEN + 1 &&
               sizeof(OVER_SPEED_TEXT) <= MAX_PLATE_LEN + 1,
@@ -394,24 +488,6 @@ bool lineFontFits(int code) {
       return false;
   }
   return true;
-}
-
-// The font for the line below the speed area: SPEEDFONT's line font if
-// `text` fits the line in it (always true for the status texts), otherwise
-// the biggest smaller font that fits. Returns the text's lit rows in it.
-DMD_Standard_Font* fitLineFont(const char* text, int &inkTop, int &inkBottom) {
-  for (int code = speedStyle.lineFont; code >= 1; code--) {
-    DMD_Standard_Font* font = FONT_TABLE[code];
-    if (textWidth(font, text) > PANEL.width())
-      continue;
-
-    textInkRows(font, text, inkTop, inkBottom);
-    if (inkBottom - inkTop + 1 <= PANEL.height() - SPEED_AREA_HEIGHT)
-      return font;
-  }
-
-  textInkRows(FONT_TABLE[1], text, inkTop, inkBottom);
-  return FONT_TABLE[1];
 }
 
 // A number plate: 1-MAX_PLATE_LEN letters, digits, spaces and '-'.
@@ -525,45 +601,42 @@ void buildSpeedFrame(int speed, uint16_t commandColor, const char* plate, SpeedF
   const char* line = plate[0] ? plate : (f.over ? OVER_SPEED_TEXT : UNDER_SPEED_TEXT);
   snprintf(f.line, sizeof(f.line), "%s", line);
 
-  // The number: SPEEDFONT's number font if the number fits the speed area in
-  // it, otherwise the biggest font that does. Centred in the speed area.
+  // The number: SPEEDFONT's number font if the number fits the number area
+  // in it, otherwise the biggest font that does. Centred in that area.
   int inkTop, inkBottom;
   DMD_Standard_Font* font = nullptr;
   if (speedStyle.numberFont >= 1) {
     font = FONT_TABLE[speedStyle.numberFont];
     textInkRows(font, f.number, inkTop, inkBottom);
     if (textWidth(font, f.number) > PANEL.width() ||
-        inkBottom - inkTop + 1 > SPEED_AREA_HEIGHT)
+        inkBottom - inkTop + 1 > NUMBER_AREA_HEIGHT)
       font = nullptr;
   }
   if (font == nullptr)
-    font = autoFitFont(f.number, SPEED_AREA_HEIGHT, inkTop, inkBottom);
+    font = autoFitFont(f.number, NUMBER_AREA_HEIGHT, inkTop, inkBottom);
 
   f.numberFont = font;
   f.numberX = (PANEL.width() - textWidth(font, f.number)) / 2;
-  f.numberY = (SPEED_AREA_HEIGHT - (inkBottom - inkTop + 1)) / 2 - inkTop;
+  f.numberY = CLOCK_AREA_HEIGHT + (NUMBER_AREA_HEIGHT - (inkBottom - inkTop + 1)) / 2 - inkTop;
 
-  // The plate / status line, centred in the rows below the speed area.
-  f.lineFont = fitLineFont(f.line, inkTop, inkBottom);
+  // The plate / status line, centred in the rows below the speed area:
+  // SPEEDFONT's line font if it fits there (always true for the status
+  // texts), otherwise the biggest smaller font that does.
+  f.lineFont = fitFontFrom(speedStyle.lineFont, f.line,
+                           PANEL.height() - SPEED_AREA_HEIGHT, inkTop, inkBottom);
   f.lineX = (PANEL.width() - textWidth(f.lineFont, f.line)) / 2;
   f.lineY = SPEED_AREA_HEIGHT +
             (PANEL.height() - SPEED_AREA_HEIGHT - (inkBottom - inkTop + 1)) / 2 - inkTop;
 }
 
-// Draws the speed, or erases it (visible = false draws it in BLACK).
-// The number goes first: its font cell reaches down into the line rows and
-// is filled with the background, so drawing the line first would wipe it.
+// Draws the speed, or erases it (visible = false blanks its rows). The
+// number and the line are each drawn only into their own rows (see
+// drawTextInBand()), so they and the clock above never blank each other.
 void drawSpeedFrame(const SpeedFrame &f, bool visible) {
-  uint16_t numberColor = visible ? f.numberColor : BLACK;
-  uint16_t lineColor = visible ? f.lineColor : BLACK;
-
-  PANEL.setTextColor(numberColor, BLACK);
-  PANEL.selectFont(f.numberFont);
-  drawTextWithSpaces(f.numberFont, f.numberX, f.numberY, f.number, numberColor);
-
-  PANEL.setTextColor(lineColor, BLACK);
-  PANEL.selectFont(f.lineFont);
-  drawTextWithSpaces(f.lineFont, f.lineX, f.lineY, f.line, lineColor);
+  drawTextInBand(f.numberFont, f.numberX, f.numberY, f.number,
+                 visible ? f.numberColor : BLACK, CLOCK_AREA_HEIGHT, SPEED_AREA_HEIGHT - 1, 0);
+  drawTextInBand(f.lineFont, f.lineX, f.lineY, f.line,
+                 visible ? f.lineColor : BLACK, SPEED_AREA_HEIGHT, PANEL.height() - 1, 0);
   PANEL.swapBuffers(true);
 }
 
@@ -621,12 +694,215 @@ void updateSpeedBlink() {
     blinkActive = false;
 }
 
+/*--------------------------------------------------------------------------
+  CLOCK (see config.h)
+  The top right corner shows HH:MM:SS, in the top CLOCK_AREA_HEIGHT rows.
+  It counts up from 00:00:00 at power-on and never stops. At power-on the
+  board asks the time PC (TIMERIP) for the time once; if it answers, the
+  clock runs from the PC's time instead. A TIMERIP asks again at once.
+--------------------------------------------------------------------------*/
+
+static_assert(CLOCK_FONT >= 1 && CLOCK_FONT < FONT_COUNT, "CLOCK_FONT must be a font code 1-34");
+static_assert(CLOCK_COLOR >= 1 && CLOCK_COLOR <= 7, "CLOCK_COLOR must be a colour code 1-7");
+
+#define NTP_PORT          123
+#define NTP_LOCAL_PORT    2390
+#define NTP_PACKET_SIZE   48
+#define NTP_TIMEOUT_MS    2000UL    // how long to wait for the PC's answer
+#define NTP_BOOT_TRIES    2
+#define LINK_WAIT_MS      5000UL    // at power-on, how long to wait for the network cable link
+#define NTP_TO_UNIX       2208988800UL   // seconds from 1900 (NTP) to 1970 (Unix)
+#define MIN_UNIX_TIME     1704067200UL   // 2024-01-01: an earlier answer is not a real time
+
+EthernetUDP ntpUDP;
+
+bool timeSynced = false;           // the clock runs from the PC's time
+unsigned long syncedUnixTime = 0;  // the PC's time (UTC Unix time) at uptimeMs() syncedAtMs
+uint64_t syncedAtMs = 0;
+uint64_t counterStartMs = 0;       // uptimeMs() at 00:00:00 of the counter, until synced
+
+DMD_Standard_Font* clockFont = nullptr;
+int clockX = 0, clockY = 0;
+int clockDigitWidth = 0;           // every digit gets this width, so the clock does not shift
+long shownClockSecond = -1;
+
+// Milliseconds since power-on. Unlike millis(), which wraps to 0 after 49.7
+// days, it keeps counting, so the clock stays right however long the board
+// runs. Must be called at least once in 49 days (updateClock() calls it on
+// every loop()).
+uint64_t uptimeMs() {
+  static uint32_t lastMillis = 0;
+  static uint64_t total = 0;
+  uint32_t now = millis();
+  total += (uint32_t)(now - lastMillis);
+  lastMillis = now;
+  return total;
+}
+
+// The second of the day the clock shows: the PC's local time once synced,
+// otherwise the counter.
+unsigned long clockSecondOfDay() {
+  uint64_t now = uptimeMs();
+  if (timeSynced)
+    return (syncedUnixTime + (now - syncedAtMs) / 1000 + TIME_ZONE_OFFSET_SECONDS) % 86400UL;
+  return ((now - counterStartMs) / 1000) % 86400UL;
+}
+
+// Picks the clock's font and place once and starts the counter. The clock's
+// right edge is the panel's, and its top row the panel's top row.
+void setupClock() {
+  int inkTop, inkBottom;
+  clockFont = fitFontFrom(CLOCK_FONT, "00:00:00", CLOCK_AREA_HEIGHT, inkTop, inkBottom);
+  clockDigitWidth = 0;
+  for (char d = '0'; d <= '9'; d++)
+    if (clockFont->get_char_width(d) > clockDigitWidth)
+      clockDigitWidth = clockFont->get_char_width(d);
+  clockX = PANEL.width() - bandTextWidth(clockFont, "00:00:00", clockDigitWidth);
+  clockY = -inkTop;
+  counterStartMs = uptimeMs();
+}
+
+// Draws the clock. Also called after anything that may have drawn over its
+// rows (every panel command, clearing the panel).
+void drawClock() {
+  unsigned long s = clockSecondOfDay();
+  char text[12];
+  snprintf(text, sizeof(text), "%02lu:%02lu:%02lu", s / 3600, (s / 60) % 60, s % 60);
+  drawTextInBand(clockFont, clockX, clockY, text, colorFromCode(CLOCK_COLOR),
+                 0, CLOCK_AREA_HEIGHT - 1, clockDigitWidth);
+  PANEL.swapBuffers(true);
+  shownClockSecond = s;
+}
+
+// From loop(): redraws the clock when its second changes.
+void updateClock() {
+  if ((long)clockSecondOfDay() != shownClockSecond)
+    drawClock();
+}
+
+// The PC the clock takes its time from: the one saved by TIMERIP, or
+// config.h's default_time_pc_ip_array if none was saved.
+IPAddress timePcIP() {
+  if (EEPROM.read(EEPROM_TIME_PC_IP_VALID_ADDR) == EEPROM_TIME_PC_IP_VALID_MARK) {
+    IPAddress saved(EEPROM.read(EEPROM_TIME_PC_IP_ADDR + 0), EEPROM.read(EEPROM_TIME_PC_IP_ADDR + 1),
+                    EEPROM.read(EEPROM_TIME_PC_IP_ADDR + 2), EEPROM.read(EEPROM_TIME_PC_IP_ADDR + 3));
+    if (isUsableIP(saved))
+      return saved;
+  }
+  return IPAddress(default_time_pc_ip_array[0], default_time_pc_ip_array[1],
+                   default_time_pc_ip_array[2], default_time_pc_ip_array[3]);
+}
+
+// Takes the time from the PC's NTP answer, received at uptimeMs() `receivedAt`.
+// False if it is not a usable answer.
+bool setTimeFromNtp(const byte* packet, uint64_t receivedAt) {
+  unsigned long seconds = (unsigned long)packet[40] << 24 | (unsigned long)packet[41] << 16 |
+                          (unsigned long)packet[42] << 8 | packet[43];
+  unsigned long fraction = (unsigned long)packet[44] << 24 | (unsigned long)packet[45] << 16 |
+                           (unsigned long)packet[46] << 8 | packet[47];
+
+  if ((packet[0] & 0x07) != 4 || seconds < NTP_TO_UNIX + MIN_UNIX_TIME)   // 4: server answer
+    return false;
+
+  syncedUnixTime = seconds - NTP_TO_UNIX;
+  // `fraction` (in 1/2^32 s) of that second had gone by when the PC sent it.
+  syncedAtMs = receivedAt - (((uint64_t)fraction * 1000) >> 32);
+  timeSynced = true;
+  return true;
+}
+
+// Asks the time PC for the time over NTP and waits up to NTP_TIMEOUT_MS for
+// the answer, keeping the clock ticking meanwhile. If none comes, the clock
+// keeps running as it was. Nothing else runs while it waits, so it is called
+// only at power-on and for TIMERIP.
+bool syncTimeFromPC() {
+  IPAddress pc = timePcIP();
+  Serial.print("Asking ");
+  Serial.print(pc);
+  Serial.println(" for the time...");
+
+  // An NTP client request, the same as the older firmware sent.
+  byte packet[NTP_PACKET_SIZE];
+  memset(packet, 0, sizeof(packet));
+  packet[0] = 0b11100011;   // version 4, mode 3 (client)
+  packet[2] = 6;            // poll interval
+  packet[3] = 0xEC;         // precision
+  packet[12] = 49;
+  packet[13] = 0x4E;
+  packet[14] = 49;
+  packet[15] = 52;
+
+  if (!ntpUDP.begin(NTP_LOCAL_PORT)) {
+    Serial.println("Time not synced: no free network socket.");
+    return false;
+  }
+
+  // Sending, the W5500 first looks for the PC on the network (ARP) and holds
+  // everything up meanwhile: with its default retries ~1.8 s when the PC is
+  // off, which would stall the clock. They are cut to ~0.3 s for this send.
+  bool sent = false;
+  if (ntpUDP.beginPacket(pc, NTP_PORT) &&
+      ntpUDP.write(packet, sizeof(packet)) == sizeof(packet)) {
+    Ethernet.setRetransmissionTimeout(100);
+    Ethernet.setRetransmissionCount(2);
+    sent = ntpUDP.endPacket();
+    Ethernet.setRetransmissionTimeout(200);   // the W5500's defaults
+    Ethernet.setRetransmissionCount(8);
+  }
+
+  bool synced = false;
+  unsigned long sentAt = millis();
+  while (sent && !synced && millis() - sentAt < NTP_TIMEOUT_MS) {
+    updateClock();
+    if (ntpUDP.parsePacket() >= NTP_PACKET_SIZE && sameIP(ntpUDP.remoteIP(), pc)) {
+      uint64_t receivedAt = uptimeMs();
+      ntpUDP.read(packet, NTP_PACKET_SIZE);
+      synced = setTimeFromNtp(packet, receivedAt);
+    }
+  }
+  ntpUDP.stop();
+
+  if (synced) {
+    unsigned long s = clockSecondOfDay();
+    char text[12];
+    snprintf(text, sizeof(text), "%02lu:%02lu:%02lu", s / 3600, (s / 60) % 60, s % 60);
+    Serial.print("Time from PC: ");
+    Serial.println(text);
+  }
+  else {
+    Serial.println(sent ? "Time not synced: the PC did not answer."
+                        : "Time not synced: the PC is not on the network.");
+  }
+  return synced;
+}
+
+// At power-on: once the network cable link is up (waiting up to
+// LINK_WAIT_MS), asks the time PC for the time, up to NTP_BOOT_TRIES times.
+// The counter keeps ticking meanwhile, and goes on if the PC does not answer.
+void bootTimeSync() {
+  unsigned long start = millis();
+  while (Ethernet.linkStatus() == LinkOFF && millis() - start < LINK_WAIT_MS) {
+    updateClock();
+    delay(50);
+  }
+
+  if (Ethernet.linkStatus() == LinkOFF) {
+    Serial.println("No network link: the clock counts from power-on.");
+    return;
+  }
+
+  for (int i = 0; i < NTP_BOOT_TRIES; i++)
+    if (syncTimeFromPC())
+      return;
+  Serial.println("The clock counts from power-on.");
+}
+
 // Handles the commands from the VASD protocol PDF:
 //   |T|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   draw text
 //   |C|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   erase that text
 //   |C|0-0|CLEAR|0|0|1|0|                                 clear whole display
-// x-y = 0-0 is auto mode: the text is drawn as big as the panel allows,
-// centred, and <font> is ignored. A |T| in auto mode clears the panel first;
+// x-y = 0-0 is auto mode: the text is drawn as big as the panel below the
+// clock allows, centred there, and <font> is ignored. A |T| in auto mode clears the panel first;
 // a |T| at any other position is drawn on top of what is already shown.
 // In auto mode a <text> of only digits is a speed (see SPEED MODE above):
 // <color> is the number's colour while the speed is within the limit, and
@@ -730,8 +1006,8 @@ void parsePanelCommand(const String &line) {
 }
 
 // Holding HARDRST at GND for HARD_RESET_HOLD_MS erases the whole EEPROM and
-// reboots, so the board comes back up on config.h's ip_array and SERVER_MAC,
-// with the default speed settings. The pin must
+// reboots, so the board comes back up on config.h's ip_array, SERVER_MAC and
+// default_time_pc_ip_array, with the default speed settings. The pin must
 // read HIGH once before a hold counts, so a pin still held (or tied) to GND
 // after the reboot does not erase and reboot again in a loop.
 void checkHardReset() {
@@ -805,26 +1081,63 @@ bool sameIP(const IPAddress &a, const IPAddress &b)
   return true;
 }
 
-// Saves `ip` as the IP to boot on. Skips the write when that IP is already
-// saved: on the RP2040 every EEPROM.commit() erases a flash sector, and a
-// host that keeps repeating the same SET would wear it out.
-void saveIP(const IPAddress &ip)
+// Saves `ip` at EEPROM bytes addr..addr+3 and `mark` at validAddr. Skips the
+// write when that IP is already saved: on the RP2040 every EEPROM.commit()
+// erases a flash sector, and a host that keeps repeating the same SET or
+// TIMERIP would wear it out.
+void saveIPAt(int addr, int validAddr, uint8_t mark, const IPAddress &ip)
 {
-  bool saved = (EEPROM.read(EEPROM_IP_VALID_ADDR) == EEPROM_IP_VALID_MARK);
+  bool saved = (EEPROM.read(validAddr) == mark);
   for (int i = 0; i < 4 && saved; i++)
-    saved = (EEPROM.read(EEPROM_IP_ADDR + i) == ip[i]);
+    saved = (EEPROM.read(addr + i) == ip[i]);
   if (saved)
     return;
 
   for (int i = 0; i < 4; i++)
-    EEPROM.write(EEPROM_IP_ADDR + i, ip[i]);
-  EEPROM.write(EEPROM_IP_VALID_ADDR, EEPROM_IP_VALID_MARK);
+    EEPROM.write(addr + i, ip[i]);
+  EEPROM.write(validAddr, mark);
   EEPROM.commit();
 }
 
+// Saves `ip` as the IP to boot on.
+void saveIP(const IPAddress &ip)
+{
+  saveIPAt(EEPROM_IP_ADDR, EEPROM_IP_VALID_ADDR, EEPROM_IP_VALID_MARK, ip);
+}
 
-// Apply a static address using the same network settings at boot and after SET.
-void configureEthernet(IPAddress deviceIP)
+// Reads the IP of "<COMMAND>,a,b,c,d" (SET, TIMERIP). Each octet must be a
+// plain decimal 0-255 (see isValidOctet()), with nothing after the fourth.
+bool parseIPValues(const String &str, IPAddress &ip)
+{
+  int octet[4];
+  int comma = str.indexOf(',');
+  for (int i = 0; i < 4; i++)
+  {
+    if (comma < 0)
+      return false;
+    int next = (i < 3) ? str.indexOf(',', comma + 1) : (int)str.length();
+    if (next < 0)
+      return false;
+
+    String value = str.substring(comma + 1, next);
+    if (!isValidOctet(value))
+      return false;
+    octet[i] = value.toInt();
+    comma = next;
+  }
+
+  ip = IPAddress(octet[0], octet[1], octet[2], octet[3]);
+  return true;
+}
+
+
+// Apply a static address using the same network settings at boot and after
+// SET / SETMAC, and listen for commands. With listen = false the listening
+// is left to later (server.available() in loop() also starts it): the
+// Ethernet library here is set up for one socket only (MAX_SOCK_NUM 1 in
+// its Ethernet.h), and at power-on that socket is needed first to ask the
+// PC for the time.
+void configureEthernet(IPAddress deviceIP, bool listen)
 {
   IPAddress dnsServer(dns_array[0], dns_array[1], dns_array[2], dns_array[3]);
   IPAddress gateway(gateway_array[0], gateway_array[1], gateway_array[2], gateway_array[3]);
@@ -840,9 +1153,8 @@ void configureEthernet(IPAddress deviceIP)
   // Let the network settle before the server socket comes up.
   delay(500);
 
-  
-
-  server.begin();
+  if (listen)
+    server.begin();
 
   Serial.print("Ethernet IP applied: ");
   Serial.println(Ethernet.localIP());
@@ -1013,6 +1325,7 @@ bool twoValues(const String &str, String &a, String &b) {
 int parseCommand(String str) {
   if (str.startsWith("|")) {
     parsePanelCommand(str);
+    drawClock();  // the command may have drawn over the clock or cleared it
     return -1;
   }
 
@@ -1021,45 +1334,54 @@ int parseCommand(String str) {
     String firstValue = str.substring(0, commaIndex);
 
     if (firstValue == "SET") {
-      int commaIndex1 = str.indexOf(',');
-      int secondCommaIndex1 = str.indexOf(',', commaIndex1 + 1);
-      int thirdCommaIndex1 = str.indexOf(',', secondCommaIndex1 + 1);
-      int fourthCommaIndex1 = str.indexOf(',', thirdCommaIndex1 + 1);
-
-      String secondValue1 = str.substring(commaIndex1 + 1, secondCommaIndex1);
-      String thirdValue1 = str.substring(secondCommaIndex1 + 1, thirdCommaIndex1);
-      String fourthValue1 = str.substring(thirdCommaIndex1 + 1, fourthCommaIndex1);
-      // The fourth octet is the remainder of SET,a,b,c,d.  Do not require a
-      // trailing comma or any time field in the command.
-      String fifthValue1  = str.substring(fourthCommaIndex1 + 1);
-
-      if (!isValidOctet(secondValue1) || !isValidOctet(thirdValue1) ||
-          !isValidOctet(fourthValue1) || !isValidOctet(fifthValue1))
+      // SET,a,b,c,d: the board's own IP. Saved in EEPROM and applied at once.
+      IPAddress newIP;
+      if (!parseIPValues(str, newIP))
       {
         Serial.println("SET rejected: malformed IP.");
       }
+      else if (!isUsableIP(newIP))
+      {
+        Serial.print("SET rejected: not a usable host address: ");
+        Serial.println(newIP);
+      }
       else
       {
-        IPAddress newIP(secondValue1.toInt(), thirdValue1.toInt(),
-                        fourthValue1.toInt(), fifthValue1.toInt());
+        saveIP(newIP);
 
-        if (!isUsableIP(newIP))
-        {
-          Serial.print("SET rejected: not a usable host address: ");
-          Serial.println(newIP);
-        }
-        else
-        {
-          saveIP(newIP);
+        // Restarting the W5500 drops every open connection, so only do it
+        // when the address really changes.
+        if (!sameIP(newIP, Ethernet.localIP()))
+          configureEthernet(newIP, true);
 
-          // Restarting the W5500 drops every open connection, so only do it
-          // when the address really changes.
-          if (!sameIP(newIP, Ethernet.localIP()))
-            configureEthernet(newIP);
+        Serial.print("MCU IP updated: ");
+        Serial.println(newIP);
+      }
+    }
+    else if (firstValue == "TIMERIP") {
+      // TIMERIP,a,b,c,d: the PC the clock takes its time from. Saved in
+      // EEPROM, and the board asks it for the time at once, as at power-on.
+      IPAddress pcIP;
+      if (!parseIPValues(str, pcIP)) {
+        Serial.println("TIMERIP rejected: malformed IP.");
+      }
+      else if (!isUsableIP(pcIP)) {
+        Serial.print("TIMERIP rejected: not a usable host address: ");
+        Serial.println(pcIP);
+      }
+      else {
+        saveIPAt(EEPROM_TIME_PC_IP_ADDR, EEPROM_TIME_PC_IP_VALID_ADDR,
+                 EEPROM_TIME_PC_IP_VALID_MARK, pcIP);
+        Serial.print("Time PC IP set: ");
+        Serial.println(pcIP);
 
-          Serial.print("MCU IP updated: ");
-          Serial.println(newIP);
-        }
+        // This command's connection holds the Ethernet library's only
+        // socket (see configureEthernet()), so close it, as SET does, to ask
+        // the PC for the time. loop() listens for commands again after.
+        if (client)
+          client.stop();
+        syncTimeFromPC();
+        drawClock();
       }
     }
     else if (firstValue == "SETMAC") {
@@ -1078,7 +1400,7 @@ int parseCommand(String str) {
         // Like SET: restart the W5500 only when the MAC really changes.
         if (SERVER_MAC[5] != macByte) {
           SERVER_MAC[5] = macByte;
-          configureEthernet(Ethernet.localIP());
+          configureEthernet(Ethernet.localIP(), true);
         }
 
         Serial.print("MAC updated: ");
@@ -1170,18 +1492,24 @@ void setup() {
   delay(150);
   Ethernet.init(ETHERNET_SS_PIN);
   loadMacLastByte();
-  configureEthernet(bootIP());
+  configureEthernet(bootIP(), false);   // listens after bootTimeSync() below
   pinMode(HeartBeatLed, OUTPUT);
   pinMode(HARDRST, INPUT_PULLUP);
   PANEL.init();
   PANEL.setBrightness(MaxPanelBrightness);
   PANEL.clearScreen(true);
   loadSpeedSettings();
+  setupClock();
+  drawClock();
+  bootTimeSync();
+  server.begin();
+  drawClock();
 }
 
 void loop() {
   HeartBeat();
   pollEthernet();
   updateSpeedBlink();
+  updateClock();
   checkHardReset();
 }
