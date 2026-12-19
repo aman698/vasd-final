@@ -2,6 +2,7 @@
 #include <EEPROM.h>
 #include <Ethernet.h>
 #include "config.h"
+#include "splash.h"
 #include "DMD_RGB.h"
 
 #include "fonts/FONT8.h"
@@ -1488,9 +1489,31 @@ void HeartBeat()
   }
 }
 
+static_assert(SPLASH_WIDTH == DISPLAYS_ACROSS * 32 && SPLASH_HEIGHT == DISPLAYS_DOWN * 32,
+              "splash.h must be as big as the panel: run tools/make_splash.py again");
+
+// The power-on logo (splash.h, see config.h) over the whole panel, at
+// SPLASH_BRIGHTNESS.
+void showSplash() {
+  PANEL.setBrightness(SPLASH_BRIGHTNESS);
+  for (int y = 0; y < SPLASH_HEIGHT; y++)
+    for (int x = 0; x < SPLASH_WIDTH; x++)
+      PANEL.drawPixel(x, y, pgm_read_word(&SPLASH_IMAGE[y * SPLASH_WIDTH + x]));
+  PANEL.swapBuffers(true);
+}
+
 void setup() {
   Serial.begin(SERIAL_BAUDRATE);
   EEPROM.begin(EEPROM_SIZE);
+  pinMode(HeartBeatLed, OUTPUT);
+  pinMode(HARDRST, INPUT_PULLUP);
+
+  // The logo goes up first, as soon as the board starts. The network and
+  // settings are set up while it shows.
+  PANEL.init();
+  showSplash();
+  unsigned long splashStart = millis();
+
   pinMode(ETHERNET_RST_PIN, OUTPUT);
   digitalWrite(ETHERNET_RST_PIN, LOW);
   delay(5);
@@ -1499,12 +1522,14 @@ void setup() {
   Ethernet.init(ETHERNET_SS_PIN);
   loadMacLastByte();
   configureEthernet(bootIP(), false);   // listens after bootTimeSync() below
-  pinMode(HeartBeatLed, OUTPUT);
-  pinMode(HARDRST, INPUT_PULLUP);
-  PANEL.init();
+  loadSpeedSettings();
+
+  while (millis() - splashStart < SPLASH_MS) {
+    HeartBeat();
+    delay(10);
+  }
   PANEL.setBrightness(MaxPanelBrightness);
   PANEL.clearScreen(true);
-  loadSpeedSettings();
   setupClock();
   drawClock();
   bootTimeSync();

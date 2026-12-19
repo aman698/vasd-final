@@ -116,6 +116,19 @@ const int dns_array[4] = {192, 168, 98, 1};
 #define OVERSPEED_BLINKS           10
 
 /*
+ * POWER-ON LOGO
+ * For SPLASH_MS after power-on the whole panel shows the Artistic Infratech
+ * logo (splash.h, made from artistic.jpeg by tools/make_splash.py), then the
+ * board starts as usual. Its white background lights almost every LED at
+ * once - more than this panel chain's power takes at full brightness (see
+ * setBrightnessFor() in VASD.ino) - so it is shown at SPLASH_BRIGHTNESS
+ * (0-255). Lower it if the logo shows a colour wash or flickers, or the
+ * board restarts; raise it if the panel copes and it should be brighter.
+ */
+#define SPLASH_MS                  10000
+#define SPLASH_BRIGHTNESS          64
+
+/*
  * CLOCK
  * The top right corner (in the top CLOCK_AREA_HEIGHT rows) always shows a
  * clock, HH:MM:SS (24-hour). It counts up from 00:00:00 at power-on and
