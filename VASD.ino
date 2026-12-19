@@ -104,8 +104,8 @@ const int FONT_COUNT = sizeof(FONT_TABLE) / sizeof(FONT_TABLE[0]);
 // Longest <text> a |T| / |C| command may carry.
 #define MAX_TEXT_LEN 32
 
-// Longest vehicle number plate a speed |T| command may carry, e.g.
-// "MH 12 AB 1234" (13).
+// Longest vehicle number plate a speed |T| command may carry, spaces not
+// counted, e.g. "MH12AB1234" (10).
 #define MAX_PLATE_LEN 15
 
 // How long HARDRST must stay at GND before the EEPROM is erased.
@@ -491,13 +491,13 @@ bool lineFontFits(int code) {
   return true;
 }
 
-// A number plate: 1-MAX_PLATE_LEN letters, digits, spaces and '-'.
+// A number plate: 1-MAX_PLATE_LEN letters, digits and '-' (spaces already removed).
 bool isValidPlate(const String &s) {
   if (s.length() == 0 || s.length() > MAX_PLATE_LEN)
     return false;
 
   for (unsigned int i = 0; i < s.length(); i++)
-    if (!isAlphaNumeric(s[i]) && s[i] != ' ' && s[i] != '-')
+    if (!isAlphaNumeric(s[i]) && s[i] != '-')
       return false;
   return true;
 }
@@ -913,8 +913,9 @@ void bootTimeSync() {
 // a |T| at any other position is drawn on top of what is already shown.
 // In auto mode a <text> of only digits is a speed (see SPEED MODE above):
 // <color> is the number's colour while the speed is within the limit, and
-// <font> is not used. An 8th field, |T|0-0|85|2|0|0|0|MH 12 AB 1234|, is the
-// vehicle's number plate, shown in place of UNDERSPEED / OVERSPEED.
+// <font> is not used. An 8th field, |T|0-0|85|2|0|1|0|MH12AB1234|, is the
+// vehicle's number plate, shown in place of UNDERSPEED / OVERSPEED. Spaces in
+// the plate are removed.
 // <effect> and <reserve> are accepted but not used.
 void parsePanelCommand(const String &line) {
   const int MAX_FIELDS = 8;
@@ -969,8 +970,11 @@ void parsePanelCommand(const String &line) {
     if (cmd == "T") {
       String plate = field[7];  // "" when the command has no plate field
       plate.trim();
+      // Spaces only widen the plate and push it into a smaller font, so
+      // "MH 12 AB 1234" is shown as "MH12AB1234".
+      plate.replace(" ", "");
       if (plate.length() > 0 && !isValidPlate(plate)) {
-        Serial.println("Panel command rejected: number plate must be 1-15 letters, digits, spaces or '-'.");
+        Serial.println("Panel command rejected: number plate must be 1-15 letters, digits or '-'.");
         return;
       }
 

@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VASD Communication Protocol</title>
+<style>
+  /* Margins keep the text inside the letterhead's free area: below the logo,
+     above the footer, clear of the side bars. */
+  @page { size: A4; margin: 36mm 20mm 30mm 20mm; }
+  html, body { background: transparent; margin: 0; }
+  body {
+    font-family: Calibri, "Segoe UI", Arial, sans-serif;
+    font-size: 10.5pt;
+    line-height: 1.35;
+    color: #1d1d1b;
+  }
+  h1 { text-align: center; font-size: 24pt; margin: 0; }
+  .subtitle { text-align: center; font-size: 16pt; margin: 0; }
+  .doc { text-align: center; font-size: 12pt; font-weight: bold; margin: 4pt 0 0; }
+  .rev { text-align: center; font-size: 9pt; color: #666; margin: 2pt 0 8pt; }
+  h2 {
+    font-size: 13pt; color: #8a5a2b;
+    border-bottom: 1.5pt solid #8fb46f; padding-bottom: 2pt;
+    margin: 14pt 0 6pt; break-after: avoid;
+  }
+  h3 { font-size: 11pt; margin: 10pt 0 3pt; break-after: avoid; }
+  p { margin: 3pt 0 5pt; }
+  ul, ol { margin: 3pt 0 6pt; padding-left: 16pt; }
+  li { margin: 1.5pt 0; }
+  code { font-family: Consolas, "Courier New", monospace; font-size: 9.5pt; }
+  .cmd {
+    font-family: Consolas, "Courier New", monospace; font-size: 11pt; font-weight: bold;
+    color: #1f4e9a; background: #f2f5fa; border-left: 3pt solid #1f4e9a;
+    padding: 3pt 8pt; margin: 4pt 0 5pt; break-inside: avoid; break-after: avoid;
+  }
+  pre.ps {
+    font-family: Consolas, "Courier New", monospace; font-size: 7.5pt; line-height: 1.3;
+    background: #f4f4f4; border: 0.6pt solid #cfcfcf; padding: 5pt 7pt;
+    white-space: pre; margin: 4pt 0 6pt; break-inside: avoid;
+  }
+  table.all td:first-child code { white-space: nowrap; font-size: 9pt; }
+  table { border-collapse: collapse; width: 100%; margin: 4pt 0 8pt; font-size: 9.5pt; }
+  tr { break-inside: avoid; }
+  th, td { border: 0.6pt solid #b9b9b9; padding: 2.5pt 6pt; text-align: left; vertical-align: top; }
+  th { background: #eef2e8; }
+  td.c, th.c { text-align: center; }
+  .keep { break-inside: avoid; }
+  .note { font-size: 9.5pt; color: #444; }
+  .swatch { display: inline-block; width: 70pt; height: 9pt; border-radius: 4.5pt; vertical-align: middle; }
+  .fonts td { width: 12.5%; }
+</style>
+</head>
+<body>
+
+<h1>VASD</h1>
+<p class="subtitle">Vehicle Actuated Speed Display</p>
+<p class="doc">Communication Protocol</p>
+<p class="rev">Revision: December 2026</p>
+
+<h2>1. Connection</h2>
+<table>
+  <tr><th style="width:34%">Connection</th><td>TCP/IP over Ethernet. The display is the server.</td></tr>
+  <tr><th>Default IP address</th><td><code>192.168.98.167</code> (change with <code>SET</code>)</td></tr>
+  <tr><th>Subnet mask / Gateway</th><td><code>255.255.255.0</code> / <code>192.168.98.1</code></td></tr>
+  <tr><th>TCP port</th><td><code>4001</code></td></tr>
+  <tr><th>Default MAC address</th><td><code>DE:AD:BE:EF:FE:ED</code> (last byte: <code>SETMAC</code>)</td></tr>
+</table>
+<ul>
+  <li>Send each command as one line of plain text ending in CR LF (<code>\r\n</code>). A line sent without
+      <code>\r\n</code> is taken as complete after 100 ms with no more data. Lines longer than 128 characters
+      are ignored.</li>
+  <li>The display takes one TCP connection at a time. Close it before connecting from another PC.</li>
+  <li>The display does not reply. A rejected command is reported only on its USB serial port (115200 baud).</li>
+  <li>After power-on the display accepts commands once it has shown the logo (10 s) and fetched the time
+      from the time PC (a few seconds, at most 30 s). See section 6.</li>
+</ul>
+
+<h2>2. All commands</h2>
+<table class="all">
+  <tr><th style="width:55%">Command</th><th>Purpose</th><th class="c" style="width:9%">Section</th></tr>
+  <tr><td><code>|T|x-y|text|color|font|effect|reserve|</code></td><td>Show text</td><td class="c">4.1</td></tr>
+  <tr><td><code>|T|0-0|speed|color|font|effect|reserve|</code></td><td>Show a vehicle speed</td><td class="c">4.2</td></tr>
+  <tr><td><code>|T|0-0|speed|color|font|effect|reserve|plate|</code></td><td>Show a speed with the vehicle number plate</td><td class="c">4.2</td></tr>
+  <tr><td><code>|C|x-y|text|color|font|effect|reserve|</code></td><td>Erase text or a speed</td><td class="c">4.3</td></tr>
+  <tr><td><code>|C|0-0|CLEAR|0|0|1|0|</code></td><td>Clear the whole display</td><td class="c">4.4</td></tr>
+  <tr><td><code>SET,a,b,c,d</code></td><td>Display IP address</td><td class="c">5</td></tr>
+  <tr><td><code>SETMAC,n</code></td><td>Last byte of the MAC address</td><td class="c">5</td></tr>
+  <tr><td><code>TIMERIP,a,b,c,d</code></td><td>IP address of the PC that gives the time</td><td class="c">5</td></tr>
+  <tr><td><code>MAXLIMIT,n</code></td><td>Speed limit</td><td class="c">5</td></tr>
+  <tr><td><code>SPEEDCOLOR,u,o</code></td><td>Underspeed and overspeed colours</td><td class="c">5</td></tr>
+  <tr><td><code>SPEEDFONT,n,l</code></td><td>Fonts of the speed number and the line below it</td><td class="c">5</td></tr>
+</table>
+<p class="note">Every command ends in <code>\r\n</code>.</p>
+
+<h2>3. Display layout</h2>
+<p>4 × 3 panels of 32 × 32 LEDs: 128 × 96 pixels. x runs 0–127 from the left, y 0–95 from the top.</p>
+<table>
+  <tr><th style="width:20%">Rows (y)</th><th>Shows</th></tr>
+  <tr><td>0–15</td><td>The clock, HH:MM:SS, in the top right corner. Always shown (section 7).</td></tr>
+  <tr><td>16–79</td><td>The speed number (section 4.2).</td></tr>
+  <tr><td>80–95</td><td>UNDERSPEED / OVERSPEED, or the vehicle number plate.</td></tr>
+  <tr><td>16–95</td><td>Text in auto mode (x-y = 0-0).</td></tr>
+</table>
+<p class="note">Text placed in rows 0–15 is drawn over by the clock.</p>
+
+<h2>4. Display commands</h2>
+<div class="cmd">|T|&lt;x&gt;-&lt;y&gt;|&lt;text&gt;|&lt;color&gt;|&lt;font&gt;|&lt;effect&gt;|&lt;reserve&gt;|\r\n</div>
+<table>
+  <tr><th style="width:17%">Field</th><th>Values</th></tr>
+  <tr><td><code>T</code> / <code>C</code></td><td><code>T</code> shows the text, <code>C</code> erases it.</td></tr>
+  <tr><td><code>x-y</code></td><td><code>0-0</code> is auto mode: the text is drawn as large as fits below the clock, centred, and
+      <code>font</code> is ignored. Any other value is the top-left corner of the text: x 0–127, y 0–95.</td></tr>
+  <tr><td><code>text</code></td><td>1–32 characters. Cannot contain <code>|</code>.</td></tr>
+  <tr><td><code>color</code></td><td>1–7, see the colour table. Other values show white.</td></tr>
+  <tr><td><code>font</code></td><td>1–34, see the font table. Required, but ignored in auto mode (send 0).</td></tr>
+  <tr><td><code>effect</code></td><td>Not used. Send <code>1</code>.</td></tr>
+  <tr><td><code>reserve</code></td><td>Not used. Send <code>0</code>.</td></tr>
+</table>
+
+<h3>4.1 Show text</h3>
+<div class="cmd">|T|0-0|SLOW DOWN|3|0|1|0|\r\n</div>
+<p>Auto mode: clears the display (the clock stays) and shows SLOW DOWN in yellow, as large as fits, centred.</p>
+<div class="cmd">|T|10-40|HELLO|2|5|1|0|\r\n</div>
+<p>HELLO in green, font 5, top-left corner at x 10, y 40, drawn over what is already shown.</p>
+
+<h3>4.2 Show a vehicle speed</h3>
+<p>In auto mode, a text of only digits (0–999) is shown as a vehicle speed.</p>
+<div class="cmd">|T|0-0|85|2|0|1|0|\r\n</div>
+<ul>
+  <li>The number fills rows 16–79, in <code>color</code> while the speed is within the speed limit
+      (<code>MAXLIMIT</code>, default 100). UNDERSPEED is shown below it in white.</li>
+  <li>Above the limit, the number and OVERSPEED are red and blink 10 times (0.5 s off, 0.5 s on), then stay on.</li>
+  <li><code>SPEEDCOLOR</code> and <code>SPEEDFONT</code> change these colours and fonts.</li>
+</ul>
+<p><b>With the vehicle number plate</b>, add it as an 8th field:</p>
+<div class="cmd">|T|0-0|85|2|0|1|0|MH12AB1234|\r\n</div>
+<ul>
+  <li>The plate is shown instead of UNDERSPEED / OVERSPEED, in the same colours, and blinks with an overspeed.</li>
+  <li>1–15 letters, digits and <code>-</code>. Spaces are removed: <code>MH 12 AB 1234</code> is shown as <code>MH12AB1234</code>. A plate too wide for the line is drawn in a smaller font.</li>
+  <li>The closing <code>|</code> after the plate is required. Without it the plate is ignored.</li>
+</ul>
+<table class="keep">
+  <tr><th style="width:46%">Command (speed limit 100)</th><th>Number</th><th>Line below</th></tr>
+  <tr><td><code>|T|0-0|85|2|0|1|0|MH12AB1234|</code></td><td>85 in green</td><td>MH12AB1234 in white</td></tr>
+  <tr><td><code>|T|0-0|120|2|0|1|0|MH12AB1234|</code></td><td>120 in red, blinking</td><td>MH12AB1234 in red, blinking</td></tr>
+  <tr><td><code>|T|0-0|85|2|0|1|0|</code></td><td>85 in green</td><td>UNDERSPEED in white</td></tr>
+  <tr><td><code>|T|0-0|120|2|0|1|0|</code></td><td>120 in red, blinking</td><td>OVERSPEED in red, blinking</td></tr>
+</table>
+
+<h3>4.3 Erase text</h3>
+<p>Send <code>C</code> with the same x-y, text and font as the <code>T</code> command that showed it:</p>
+<div class="cmd">|C|10-40|HELLO|2|5|1|0|\r\n</div>
+<p>For a speed, the number is enough. This erases the number and the line below it:</p>
+<div class="cmd">|C|0-0|85|0|0|1|0|\r\n</div>
+
+<h3>4.4 Clear the whole display</h3>
+<div class="cmd">|C|0-0|CLEAR|0|0|1|0|\r\n</div>
+<p>Send exactly as shown. The clock stays.</p>
+
+<div class="keep">
+<h3>Colour table</h3>
+<table>
+  <tr><th class="c" style="width:18%">Colour code</th><th style="width:30%">Colour</th><th></th></tr>
+  <tr><td class="c">1</td><td>Red</td><td><span class="swatch" style="background:#f2332f"></span></td></tr>
+  <tr><td class="c">2</td><td>Green</td><td><span class="swatch" style="background:#7ed957"></span></td></tr>
+  <tr><td class="c">3</td><td>Yellow</td><td><span class="swatch" style="background:#ffd84d"></span></td></tr>
+  <tr><td class="c">4</td><td>Blue</td><td><span class="swatch" style="background:#4d6bfe"></span></td></tr>
+  <tr><td class="c">5</td><td>Magenta</td><td><span class="swatch" style="background:#cb6ce6"></span></td></tr>
+  <tr><td class="c">6</td><td>Cyan</td><td><span class="swatch" style="background:#5ce1e6"></span></td></tr>
+  <tr><td class="c">7</td><td>White</td><td><span class="swatch" style="background:#ffffff; border:0.6pt solid #999"></span></td></tr>
+</table>
+</div>
+
+<div class="keep">
+<h3>Font table</h3>
+<p class="note">Font code and nominal height in pixels. Codes 1–32 and 34 are Arial Bold, 33 is Microsoft Sans Serif.</p>
+<table class="fonts">
+  <tr><th class="c">Code</th><th class="c">Height</th><th class="c">Code</th><th class="c">Height</th><th class="c">Code</th><th class="c">Height</th><th class="c">Code</th><th class="c">Height</th></tr>
+  <tr><td class="c">1</td><td class="c">8</td><td class="c">10</td><td class="c">26</td><td class="c">19</td><td class="c">44</td><td class="c">28</td><td class="c">62</td></tr>
+  <tr><td class="c">2</td><td class="c">10</td><td class="c">11</td><td class="c">28</td><td class="c">20</td><td class="c">46</td><td class="c">29</td><td class="c">64</td></tr>
+  <tr><td class="c">3</td><td class="c">12</td><td class="c">12</td><td class="c">30</td><td class="c">21</td><td class="c">48</td><td class="c">30</td><td class="c">66</td></tr>
+  <tr><td class="c">4</td><td class="c">14</td><td class="c">13</td><td class="c">32</td><td class="c">22</td><td class="c">50</td><td class="c">31</td><td class="c">68</td></tr>
+  <tr><td class="c">5</td><td class="c">16</td><td class="c">14</td><td class="c">34</td><td class="c">23</td><td class="c">52</td><td class="c">32</td><td class="c">70</td></tr>
+  <tr><td class="c">6</td><td class="c">18</td><td class="c">15</td><td class="c">36</td><td class="c">24</td><td class="c">54</td><td class="c">33</td><td class="c">84</td></tr>
+  <tr><td class="c">7</td><td class="c">20</td><td class="c">16</td><td class="c">38</td><td class="c">25</td><td class="c">56</td><td class="c">34</td><td class="c">95</td></tr>
+  <tr><td class="c">8</td><td class="c">22</td><td class="c">17</td><td class="c">40</td><td class="c">26</td><td class="c">58</td><td class="c"></td><td class="c"></td></tr>
+  <tr><td class="c">9</td><td class="c">24</td><td class="c">18</td><td class="c">42</td><td class="c">27</td><td class="c">60</td><td class="c"></td><td class="c"></td></tr>
+</table>
+</div>
+
+<h2>5. Settings commands</h2>
+<p>Plain text, values separated by commas, no spaces, ending in <code>\r\n</code>. The display saves each setting
+   and keeps it after power-off. A command with a wrong value is ignored and nothing is saved.</p>
+<table>
+  <tr><th style="width:27%">Command</th><th>What it sets</th><th style="width:19%">Default</th></tr>
+  <tr><td><code>SET,a,b,c,d</code><br><code>SET,192,168,98,170</code></td>
+      <td>The display's IP address. It takes effect at once: the connection closes, reconnect at the new
+          address. Not accepted: addresses ending in .0 or .255, starting with 0 or 127, or 224 and above.</td>
+      <td><code>192.168.98.167</code></td></tr>
+  <tr><td><code>SETMAC,n</code><br><code>SETMAC,238</code><br><code>SETMAC,0xEE</code></td>
+      <td>The last byte of the MAC address: 0–255, or 0x00–0xFF. It takes effect at once and the connection
+          closes. Give each display on a network a different value.</td>
+      <td><code>0xED</code><br>(<code>DE:AD:BE:EF:FE:ED</code>)</td></tr>
+  <tr><td><code>TIMERIP,a,b,c,d</code><br><code>TIMERIP,192,168,98,111</code></td>
+      <td>The IP address of the time PC (section 7). The display closes the connection and fetches the time
+          at once.</td>
+      <td><code>192.168.98.111</code></td></tr>
+  <tr><td><code>MAXLIMIT,n</code><br><code>MAXLIMIT,80</code></td>
+      <td>The speed limit, 1–999. A higher speed shows as an overspeed.</td>
+      <td>100</td></tr>
+  <tr><td><code>SPEEDCOLOR,u,o</code><br><code>SPEEDCOLOR,7,1</code></td>
+      <td><code>u</code>: colour of the line below the number (UNDERSPEED or the plate). <code>o</code>: colour of an
+          overspeed, number and line. Colour codes 1–7.</td>
+      <td>7, 1<br>(white, red)</td></tr>
+  <tr><td><code>SPEEDFONT,n,l</code><br><code>SPEEDFONT,0,7</code></td>
+      <td><code>n</code>: font of the speed number, 0 = the largest that fits. <code>l</code>: font of the line below
+          it, 1–7 (larger fonts do not fit its 16 rows).</td>
+      <td>0, 7</td></tr>
+</table>
+<p class="note"><code>MAXLIMIT</code>, <code>SPEEDCOLOR</code> and <code>SPEEDFONT</code> take effect from the next speed shown.</p>
+
+<div class="keep">
+<h2>6. Power-on</h2>
+<ol>
+  <li>The display shows the Artistic Infratech logo for 10 seconds.</li>
+  <li>The clock appears, and the display fetches the time from the time PC: a few seconds, at most 30 seconds
+      if the PC does not answer.</li>
+  <li>The display accepts commands.</li>
+</ol>
+</div>
+
+<h2>7. Clock and time</h2>
+<ul>
+  <li>The top right corner shows the time, HH:MM:SS (24-hour).</li>
+  <li>At power-on the display asks the time PC (<code>TIMERIP</code>) for the time over NTP (UDP port 123),
+      for up to 30 seconds. If the PC answers, the clock shows the PC's time in Indian Standard Time (UTC+5:30).
+      If not, it counts up from 00:00:00 from power-on.</li>
+  <li>The display asks only at power-on and when it receives <code>TIMERIP</code>. Its own clock can drift by a few
+      seconds a day: send <code>TIMERIP</code> again to correct it at any time.</li>
+</ul>
+<div class="keep">
+<p><b>Setting up the time PC</b> (Windows, once). Run in PowerShell as administrator:</p>
+<pre class="ps">reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpServer /v Enabled /t REG_DWORD /d 1 /f
+reg add HKLM\SYSTEM\CurrentControlSet\Services\W32Time\Config /v AnnounceFlags /t REG_DWORD /d 5 /f
+sc.exe config w32time start= auto
+Restart-Service w32time
+w32tm /config /update
+New-NetFirewallRule -DisplayName "NTP Server UDP 123" -Direction Inbound `
+    -Protocol UDP -LocalPort 123 -Action Allow -Profile Any</pre>
+<p>To check, <code>w32tm /stripchart /computer:&lt;PC IP address&gt; /samples:2 /dataonly</code> should print the time.
+   The PC and the display must be on the same network.</p>
+</div>
+
+<div class="keep">
+<h2>8. Factory reset</h2>
+<p>Hold the HARDRST input (GPIO 27) at GND for 3 seconds. All settings are erased and the display restarts with
+   its defaults:</p>
+<table>
+  <tr><th style="width:40%">Setting</th><th>Default</th></tr>
+  <tr><td>IP address</td><td><code>192.168.98.167</code></td></tr>
+  <tr><td>MAC address</td><td><code>DE:AD:BE:EF:FE:ED</code></td></tr>
+  <tr><td>Time PC</td><td><code>192.168.98.111</code></td></tr>
+  <tr><td>Speed limit</td><td>100</td></tr>
+  <tr><td>Speed colours</td><td>7, 1 (white, red)</td></tr>
+  <tr><td>Speed fonts</td><td>0, 7</td></tr>
+</table>
+</div>
+
+</body>
+</html>
