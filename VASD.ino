@@ -678,7 +678,8 @@ void parsePanelCommand(const String &line) {
 }
 
 // Holding HARDRST at GND for HARD_RESET_HOLD_MS erases the whole EEPROM and
-// reboots, so the board comes back up on config.h's ip_array. The pin must
+// reboots, so the board comes back up on config.h's ip_array and SERVER_MAC,
+// with the default speed settings. The pin must
 // read HIGH once before a hold counts, so a pin still held (or tied) to GND
 // after the reboot does not erase and reboot again in a loop.
 void checkHardReset() {
@@ -821,6 +822,70 @@ IPAddress bootIP()
   return IPAddress(ip_array[0], ip_array[1], ip_array[2], ip_array[3]);
 }
 
+void printMAC()
+{
+  for (int i = 0; i < 6; i++)
+  {
+    if (SERVER_MAC[i] < 0x10)
+      Serial.print('0');
+    Serial.print(SERVER_MAC[i], HEX);
+    if (i < 5)
+      Serial.print(':');
+  }
+  Serial.println();
+}
+
+// Parses the value of SETMAC: decimal 0-255, or hex 0x00-0xFF.
+bool parseMacByte(const String &s, uint8_t &value)
+{
+  if (s.startsWith("0x") || s.startsWith("0X"))
+  {
+    String hex = s.substring(2);
+    if (hex.length() == 0 || hex.length() > 2)
+      return false;
+    for (unsigned int i = 0; i < hex.length(); i++)
+      if (!isHexadecimalDigit(hex[i]))
+        return false;
+    value = strtoul(hex.c_str(), nullptr, 16);
+    return true;
+  }
+
+  if (!isValidOctet(s))
+    return false;
+  value = s.toInt();
+  return true;
+}
+
+// Saves the MAC's last byte. Skips the write when it is already saved, as
+// saveIP() does.
+void saveMacLastByte(uint8_t value)
+{
+  if (EEPROM.read(EEPROM_MAC_VALID_ADDR) == EEPROM_MAC_VALID_MARK &&
+      EEPROM.read(EEPROM_MAC_ADDR) == value)
+    return;
+
+  EEPROM.write(EEPROM_MAC_ADDR, value);
+  EEPROM.write(EEPROM_MAC_VALID_ADDR, EEPROM_MAC_VALID_MARK);
+  EEPROM.commit();
+}
+
+// At boot, before Ethernet starts: the MAC's last byte saved by SETMAC goes
+// into SERVER_MAC; if none was saved (new board, or EEPROM erased by a hard
+// reset) config.h's SERVER_MAC is used as it is.
+void loadMacLastByte()
+{
+  if (EEPROM.read(EEPROM_MAC_VALID_ADDR) == EEPROM_MAC_VALID_MARK)
+  {
+    SERVER_MAC[5] = EEPROM.read(EEPROM_MAC_ADDR);
+    Serial.print("Using MAC saved by SETMAC: ");
+  }
+  else
+  {
+    Serial.print("No saved MAC, using SERVER_MAC from config.h: ");
+  }
+  printMAC();
+}
+
 // The command line being received. It is kept across loop() calls, so a
 // command split over two TCP packets is handled once, as a whole.
 String rxLine;
@@ -945,6 +1010,29 @@ int parseCommand(String str) {
         }
       }
     }
+    else if (firstValue == "SETMAC") {
+      // SETMAC,<last byte of the MAC: 0-255, or 0x00-0xFF>. Saved in EEPROM
+      // and applied at once; the first five bytes stay as in config.h.
+      String value = str.substring(commaIndex + 1);
+      value.trim();
+
+      uint8_t macByte;
+      if (commaIndex < 0 || !parseMacByte(value, macByte)) {
+        Serial.println("SETMAC rejected: use SETMAC,<0-255> or SETMAC,0x<00-FF>.");
+      }
+      else {
+        saveMacLastByte(macByte);
+
+        // Like SET: restart the W5500 only when the MAC really changes.
+        if (SERVER_MAC[5] != macByte) {
+          SERVER_MAC[5] = macByte;
+          configureEthernet(Ethernet.localIP());
+        }
+
+        Serial.print("MAC updated: ");
+        printMAC();
+      }
+    }
     else if (firstValue == "MAXLIMIT") {
       // MAXLIMIT,<1-999>. Takes effect from the next speed shown.
       String value = str.substring(commaIndex + 1);
@@ -1029,6 +1117,7 @@ void setup() {
   digitalWrite(ETHERNET_RST_PIN, HIGH);
   delay(150);
   Ethernet.init(ETHERNET_SS_PIN);
+  loadMacLastByte();
   configureEthernet(bootIP());
   pinMode(HeartBeatLed, OUTPUT);
   pinMode(HARDRST, INPUT_PULLUP);

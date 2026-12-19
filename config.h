@@ -68,6 +68,8 @@ uint8_t RGBPinsList[] = { 11, 0, 1, 2, 3, 4, 5 }; // CLK, R0, G0, B0, R1, G1, B1
 */
 
 #define SERVER_PORT 4001
+// The last byte here is only the default: SETMAC,<0-255> changes it and
+// saves it in EEPROM (a hard reset brings this default back).
 byte SERVER_MAC[] = {
   0xDE, 0xAD, 0xBE, 0xEF, 0xFE, 0xED
 };
@@ -119,11 +121,13 @@ const int dns_array[4] = {192, 168, 98, 1};
      bytes 48-51  UNDERSPEED line colour, over colour, number font, line font
                   (SPEEDCOLOR / SPEEDFONT)
      byte  52     EEPROM_SPEED_STYLE_VALID_MARK once they are saved
+     byte  56     last byte of the MAC address written by SETMAC
+     byte  57     EEPROM_MAC_VALID_MARK once SETMAC has saved it
    At boot each value is used only if its marker is there and the value is
    valid. Otherwise the default from this file is used, and the default max
    limit is saved. Bytes 40-44 are where the older firmware kept its limit,
    so a limit saved by it carries over. A hard reset erases all EEPROM_SIZE
-   bytes, so everything goes back to these defaults.
+   bytes, so everything (IP, MAC, speed settings) goes back to these defaults.
 */
 #define EEPROM_SIZE                    64
 #define EEPROM_IP_ADDR                 0
@@ -135,6 +139,9 @@ const int dns_array[4] = {192, 168, 98, 1};
 #define EEPROM_SPEED_STYLE_ADDR        48
 #define EEPROM_SPEED_STYLE_VALID_ADDR  52
 #define EEPROM_SPEED_STYLE_VALID_MARK  0x5C
+#define EEPROM_MAC_ADDR                56
+#define EEPROM_MAC_VALID_ADDR          57
+#define EEPROM_MAC_VALID_MARK          0x3C
 
 /*
    SERIAL CONFIGS
