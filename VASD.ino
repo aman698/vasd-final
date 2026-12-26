@@ -1,5 +1,6 @@
 #include <SPI.h>
 #include <Ethernet.h>
+#include <utility/w5100.h>  // W5500 registers, for enableKeepAlive()
 #include "config.h"
 #include "DMD_RGB.h"
 
@@ -107,7 +108,9 @@ const int FONT_COUNT = sizeof(FONT_TABLE) / sizeof(FONT_TABLE[0]);
 
 void HeartBeat();
 void checkHardReset();
-String getMessageEthernet();
+void enableKeepAlive();
+void handleLine();
+void pollEthernet();
 int parseCommand(String str);
 bool isValidOctet(const String &s);
 void parsePanelCommand(const String &line);
@@ -389,16 +392,75 @@ void configureEthernet(IPAddress deviceIP)
   Serial.println(Ethernet.localIP());
 }
 
-String getMessageEthernet() {
-  String str = "";
-  size_t size;
-  client = server.available();
-  while ((size = client.available()) > 0) {
-    char ch = client.read();
-    str = str + String(ch);
+// Makes the W5500 probe an open connection that has gone quiet, so one whose
+// PC or cable has vanished is closed instead of blocking new connections
+// (the Ethernet library here has only one socket). The chip starts probing
+// once the connection has carried some data. The library has no call for
+// this, so the W5500's Sn_KPALVTR register is written directly.
+void enableKeepAlive() {
+  const uint16_t SN_KPALVTR = 0x102F;  // socket 0; each next socket is +0x100
+
+  if (W5100.getChip() != 55)
+    return;
+
+  SPI.beginTransaction(SPI_ETHERNET_SETTINGS);
+  for (int s = 0; s < MAX_SOCK_NUM; s++)
+    W5100.write(SN_KPALVTR + s * 0x100, (uint8_t)KEEPALIVE_UNITS);
+  SPI.endTransaction();
+}
+
+// The command line received so far. It is kept between loop() passes, so a
+// command split over two TCP packets is handled once, as a whole.
+String rxLine;
+bool rxOverflow = false;
+unsigned long rxLastByteAt = 0;
+
+// Handles the received line and starts a new one.
+void handleLine() {
+  rp2040.wdt_reset();  // a long burst of commands is not a hang
+
+  if (rxOverflow) {
+    Serial.println("Command rejected: line too long.");
   }
-  str = str + "\0";
-  return str;
+  else {
+    rxLine.trim();  // also drops the \r of \r\n
+    if (rxLine.length() > 0) {
+#if ECHO_COMMANDS
+      // Skip the reply when it does not fit: println() would wait for space.
+      if (client && client.availableForWrite() >= (int)rxLine.length() + 2)
+        client.println(rxLine);
+#endif
+      parseCommand(rxLine);
+    }
+  }
+
+  rxLine = "";
+  rxOverflow = false;
+}
+
+// Reads whatever has arrived and handles every complete line. A line ends at
+// '\n' (the protocol sends \r\n); a line without one is handled once nothing
+// more has arrived for RX_IDLE_FLUSH_MS.
+void pollEthernet() {
+  EthernetClient sender = server.available();
+  enableKeepAlive();
+
+  if (sender) {
+    client = sender;  // configureEthernet() closes it if a SET changes the IP
+    while (client.available() > 0) {
+      char ch = client.read();
+      if (ch == '\n')
+        handleLine();
+      else if (rxLine.length() < RX_MAX_LINE)
+        rxLine += ch;
+      else
+        rxOverflow = true;
+    }
+    rxLastByteAt = millis();
+  }
+
+  if ((rxLine.length() > 0 || rxOverflow) && millis() - rxLastByteAt >= RX_IDLE_FLUSH_MS)
+    handleLine();
 }
 
 int parseCommand(String str) {
@@ -470,30 +532,17 @@ void setup() {
   PANEL.init();
   PANEL.setBrightness(MaxPanelBrightness);
   PANEL.clearScreen(true);
+
+  // Last, so that a slow start-up is not taken for a hang.
+  rp2040.wdt_begin(WATCHDOG_MS);
 }
 
 void loop() {
+  // Restarts the watchdog's countdown, not the board. The board reboots only
+  // if loop() stops coming back here for WATCHDOG_MS.
+  rp2040.wdt_reset();
 
-    HeartBeat();
-    String str = getMessageEthernet();
-    if (str != "") {
-        server.println(str);
-
-        // One TCP read can hold several commands, each ending in \r\n
-        // (or \n). Handle them one line at a time.
-        int start = 0;
-        while (start < (int)str.length()) {
-            int newline = str.indexOf('\n', start);
-            if (newline < 0)
-                newline = str.length();
-
-            String line = str.substring(start, newline);
-            line.trim();
-            if (line.length() > 0)
-                parseCommand(line);
-
-            start = newline + 1;
-        }
-    }
-    checkHardReset();
+  HeartBeat();
+  pollEthernet();
+  checkHardReset();
 }

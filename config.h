@@ -76,6 +76,27 @@ const int dns_array[4] = {192, 168, 98, 1};
 
 
 /*
+ * 1 = send every received command line back to the PC that sent it.
+ * Off by default: a PC app that never reads these replies fills up the TCP
+ * buffers, and the Ethernet library can then wait forever, freezing the
+ * display.
+ */
+#define ECHO_COMMANDS 0
+
+// Probe a quiet connection this often, in units of 5 s (2 = 10 s).
+#define KEEPALIVE_UNITS 2
+
+// A received command line longer than this is rejected.
+#define RX_MAX_LINE 128
+
+// A command line ends at '\n'. One that arrives without it is handled once
+// nothing more has come in for this long.
+#define RX_IDLE_FLUSH_MS 100UL
+
+// The board reboots if loop() stalls for this long (RP2040 max is ~8.3 s).
+#define WATCHDOG_MS 8000
+
+/*
    SERIAL CONFIGS
 */
 #define SERIAL_BAUDRATE 115200
