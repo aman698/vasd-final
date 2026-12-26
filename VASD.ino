@@ -1,5 +1,4 @@
 #include <SPI.h>
-#include <EEPROM.h>
 #include <Ethernet.h>
 #include "config.h"
 #include "DMD_RGB.h"
@@ -103,7 +102,7 @@ const int FONT_COUNT = sizeof(FONT_TABLE) / sizeof(FONT_TABLE[0]);
 // Longest <text> a |T| / |C| command may carry.
 #define MAX_TEXT_LEN 32
 
-// How long HARDRST must stay at GND before the EEPROM is erased.
+// How long HARDRST must stay at GND before the board reboots.
 #define HARD_RESET_HOLD_MS 3000UL
 
 void HeartBeat();
@@ -317,10 +316,10 @@ void parsePanelCommand(const String &line) {
   }
 }
 
-// Holding HARDRST at GND for HARD_RESET_HOLD_MS erases the whole EEPROM and
-// reboots, so the board comes back up on config.h's ip_array. The pin must
-// read HIGH once before a hold counts, so a pin still held (or tied) to GND
-// after the reboot does not erase and reboot again in a loop.
+// Holding HARDRST at GND for HARD_RESET_HOLD_MS reboots the board, so it
+// comes back up on config.h's ip_array. The pin must read HIGH once before a
+// hold counts, so a pin still held (or tied) to GND after the reboot does not
+// reboot again in a loop.
 void checkHardReset() {
   static bool armed = false;
   static bool wasLow = false;
@@ -342,19 +341,15 @@ void checkHardReset() {
   }
 
   if (millis() - lowSince >= HARD_RESET_HOLD_MS) {
-    for (int i = 0; i < EEPROM_SIZE; i++)
-      EEPROM.write(i, 0xFF);
-    EEPROM.commit();
-
-    Serial.println("Hard reset: EEPROM erased, rebooting.");
+    Serial.println("Hard reset: rebooting.");
     delay(100);
     rp2040.reboot();
   }
 }
 
 // Rejects anything that isn't a plain decimal integer in [0, 255], so a
-// malformed SET command can never write garbage into the IP EEPROM
-// block (String::toInt() silently returns 0 for non-numeric input).
+// malformed SET command can never apply a garbage IP
+// (String::toInt() silently returns 0 for non-numeric input).
 bool isValidOctet(const String &s)
 {
     if (s.length() == 0 || s.length() > 3)
@@ -436,12 +431,8 @@ int parseCommand(String str) {
       }
       else
       {
-        EEPROM.write(EEPROM_IP_ADDR + 0, secondValue1.toInt());
-        EEPROM.write(EEPROM_IP_ADDR + 1, thirdValue1.toInt());
-        EEPROM.write(EEPROM_IP_ADDR + 2, fourthValue1.toInt());
-        EEPROM.write(EEPROM_IP_ADDR + 3, fifthValue1.toInt());
-        EEPROM.commit();
-
+        // Not stored: the IP lasts until the next reboot, which goes back to
+        // config.h's ip_array.
         IPAddress newIP(secondValue1.toInt(), thirdValue1.toInt(),
                         fourthValue1.toInt(), fifthValue1.toInt());
         configureEthernet(newIP);
@@ -466,18 +457,11 @@ void HeartBeat()
 
 void setup() {
   Serial.begin(SERIAL_BAUDRATE);
-  EEPROM.begin(EEPROM_SIZE);
   pinMode(ETHERNET_RST_PIN, OUTPUT);
   digitalWrite(ETHERNET_RST_PIN, LOW);
   delay(5);
   digitalWrite(ETHERNET_RST_PIN, HIGH);
   delay(150);
-  for (int i = 0; i < EEPROM_SIZE; i++){
-    EEPROM.write(i, 0xFF);
-  }
-  EEPROM.commit();
-  Serial.println("Hard reset: EEPROM erased, rebooting.");
-  delay(100);
   Ethernet.init(ETHERNET_SS_PIN);
   IPAddress SERVER_IP(ip_array[0], ip_array[1], ip_array[2], ip_array[3]);
   configureEthernet(SERVER_IP);

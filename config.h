@@ -76,13 +76,6 @@ const int dns_array[4] = {192, 168, 98, 1};
 
 
 /*
-   EEPROM - only the MCU IP is stored (bytes 0-3). A hard reset erases all
-   EEPROM_SIZE bytes.
-*/
-#define EEPROM_SIZE                    64
-#define EEPROM_IP_ADDR                 0
-
-/*
    SERIAL CONFIGS
 */
 #define SERIAL_BAUDRATE 115200
