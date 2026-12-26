@@ -111,6 +111,7 @@ void checkHardReset();
 void enableKeepAlive();
 void handleLine();
 void pollEthernet();
+void checkConnection();
 int parseCommand(String str);
 bool isValidOctet(const String &s);
 void parsePanelCommand(const String &line);
@@ -237,10 +238,44 @@ bool parsePosition(const String &s, int &x, int &y) {
   return x < PANEL.width() && y < PANEL.height();
 }
 
+// Parses "<a>-<b>", both plain decimal numbers of 1 to 3 digits.
+bool parsePair(const String &s, int &a, int &b) {
+  int dash = s.indexOf('-');
+  if (dash < 1 || dash > 3)
+    return false;
+
+  int digits = s.length() - dash - 1;
+  if (digits < 1 || digits > 3)
+    return false;
+
+  for (int i = 0; i < (int)s.length(); i++)
+    if (i != dash && !isDigit(s[i])) return false;
+
+  a = s.substring(0, dash).toInt();
+  b = s.substring(dash + 1).toInt();
+  return true;
+}
+
+// Handles |C|<x>-<y>|<width>-<height>|: blanks that part of the panel.
+void clearArea(const String &position, const String &size) {
+  int x, y, w, h;
+  if (!parsePosition(position, x, y) || !parsePair(size, w, h) || w == 0 || h == 0) {
+    Serial.println("Panel command rejected: bad clear area.");
+    return;
+  }
+
+  int right = min(x + w, (int)PANEL.width()) - 1;
+  int bottom = min(y + h, (int)PANEL.height()) - 1;
+  PANEL.drawFilledBox(x, y, right, bottom, BLACK);
+  PANEL.swapBuffers(true);
+}
+
 // Handles the commands from the VASD protocol PDF:
 //   |T|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   draw text
 //   |C|<x>-<y>|<text>|<color>|<font>|<effect>|<reserve>|   erase that text
 //   |C|0-0|CLEAR|0|0|1|0|                                 clear whole display
+// and one that is not in the PDF but is sent by the PC script:
+//   |C|<x>-<y>|<width>-<height>|                          clear that area
 // x-y = 0-0 is auto mode: the text is drawn as big as the panel allows,
 // centred, and <font> is ignored. A |T| in auto mode clears the panel first;
 // a |T| at any other position is drawn on top of what is already shown.
@@ -257,6 +292,11 @@ void parsePanelCommand(const String &line) {
       break;
     field[count++] = line.substring(start, bar);
     start = bar + 1;
+  }
+
+  if (count == 3 && field[0] == "C") {
+    clearArea(field[1], field[2]);
+    return;
   }
 
   if (count < 5) {
@@ -415,6 +455,14 @@ String rxLine;
 bool rxOverflow = false;
 unsigned long rxLastByteAt = 0;
 
+#if ECHO_COMMANDS
+// Replies sent on the current connection, see REPLY_LIMIT_BYTES.
+unsigned int replyBytes = 0;
+#endif
+
+// When the network was last known to be fine, see checkConnection().
+unsigned long connectionOkAt = 0;
+
 // Handles the received line and starts a new one.
 void handleLine() {
   rp2040.wdt_reset();  // a long burst of commands is not a hang
@@ -426,9 +474,14 @@ void handleLine() {
     rxLine.trim();  // also drops the \r of \r\n
     if (rxLine.length() > 0) {
 #if ECHO_COMMANDS
-      // Skip the reply when it does not fit: println() would wait for space.
-      if (client && client.availableForWrite() >= (int)rxLine.length() + 2)
-        client.println(rxLine);
+      // Sent in one piece, so a PC that closes after its first read has all
+      // of it. availableForWrite() is 0 once the connection is closed.
+      String reply = rxLine + "\r\n";
+      if (replyBytes + reply.length() <= REPLY_LIMIT_BYTES &&
+          client.availableForWrite() >= (int)reply.length()) {
+        client.print(reply);
+        replyBytes += reply.length();
+      }
 #endif
       parseCommand(rxLine);
     }
@@ -446,6 +499,21 @@ void pollEthernet() {
   enableKeepAlive();
 
   if (sender) {
+    // A different port means a new connection. A line the previous one left
+    // without '\n' is complete, so do not join the new data to it.
+    static uint16_t lastPort = 0;
+    uint16_t port = sender.remotePort();
+    if (port != lastPort) {
+      lastPort = port;
+      client = EthernetClient();  // no reply to the old line on the new one
+      if (rxLine.length() > 0 || rxOverflow)
+        handleLine();
+#if ECHO_COMMANDS
+      replyBytes = 0;
+#endif
+    }
+
+    connectionOkAt = millis();
     client = sender;  // configureEthernet() closes it if a SET changes the IP
     while (client.available() > 0) {
       char ch = client.read();
@@ -461,6 +529,39 @@ void pollEthernet() {
 
   if ((rxLine.length() > 0 || rxOverflow) && millis() - rxLastByteAt >= RX_IDLE_FLUSH_MS)
     handleLine();
+}
+
+// Frees the socket when it is stuck. The Ethernet library has only one, and
+// can lose track of it: ping still answers, but no PC can connect any more.
+// All is well while the server is listening or data keeps coming in. If
+// neither happens for too long, the socket is closed and opened again, and if
+// even that keeps failing the board reboots.
+void checkConnection() {
+  static int failures = 0;
+
+  if (server) {
+    connectionOkAt = millis();
+    failures = 0;
+    return;
+  }
+
+  EthernetClient stuck(0);  // the library's only socket (MAX_SOCK_NUM is 1)
+  unsigned long limit = (stuck.status() == SnSR::ESTABLISHED)
+                          ? CONNECTION_IDLE_MS : SOCKET_STUCK_MS;
+  if (millis() - connectionOkAt < limit)
+    return;
+
+  Serial.println("Connection stuck or idle: reopening the socket.");
+  stuck.stop();  // says goodbye, then forces the socket closed after 1 s
+  client = EthernetClient();
+  server.begin();
+  connectionOkAt = millis();
+
+  if (!server && ++failures >= SOCKET_MAX_FAILURES) {
+    Serial.println("Socket cannot be reopened, rebooting.");
+    delay(100);
+    rp2040.reboot();
+  }
 }
 
 int parseCommand(String str) {
@@ -544,5 +645,6 @@ void loop() {
 
   HeartBeat();
   pollEthernet();
+  checkConnection();
   checkHardReset();
 }

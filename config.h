@@ -76,12 +76,24 @@ const int dns_array[4] = {192, 168, 98, 1};
 
 
 /*
- * 1 = send every received command line back to the PC that sent it.
- * Off by default: a PC app that never reads these replies fills up the TCP
- * buffers, and the Ethernet library can then wait forever, freezing the
- * display.
+ * 1 = send every received command line back to the PC that sent it. The PC
+ * script waits for this reply before it closes the connection.
  */
-#define ECHO_COMMANDS 0
+#define ECHO_COMMANDS 1
+
+// At most this many bytes of replies are sent on one connection. A PC app that
+// never reads them would otherwise fill up the TCP buffers, and the Ethernet
+// library then waits forever, freezing the display.
+#define REPLY_LIMIT_BYTES 4096
+
+// An open connection that sends nothing for this long is closed, so that a
+// dead one cannot block the display. The PC then has to connect again.
+#define CONNECTION_IDLE_MS 60000UL
+
+// The socket is reopened when it is neither listening nor connected for this
+// long, and the board reboots after this many failed attempts in a row.
+#define SOCKET_STUCK_MS 5000UL
+#define SOCKET_MAX_FAILURES 3
 
 // Probe a quiet connection this often, in units of 5 s (2 = 10 s).
 #define KEEPALIVE_UNITS 2
